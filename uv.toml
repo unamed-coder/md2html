@@ -1,0 +1,3 @@
+# 沙盒出口限制：pypi.org 不可达，统一走腾讯云镜像
+index-url = "https://mirrors.cloud.tencent.com/pypi/simple"
+link-mode = "copy"

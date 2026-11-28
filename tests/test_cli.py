@@ -1,0 +1,96 @@
+"""CLI 冒烟测试：用 CliRunner 跑真实命令，覆盖 stdin / 文件 / 输出文件 / 退出码。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from md2html.cli import app
+
+runner = CliRunner()
+SAMPLE = Path(__file__).resolve().parent.parent / "examples" / "sample.md"
+
+
+def test_help_smoke():
+    res = runner.invoke(app, ["--help"])
+    assert res.exit_code == 0
+    assert "convert" in res.output
+
+
+def test_version():
+    res = runner.invoke(app, ["--version"])
+    assert res.exit_code == 0
+    assert res.output.strip().startswith("md2html ")
+
+
+def test_plugins_lists_extensions():
+    res = runner.invoke(app, ["plugins"])
+    assert res.exit_code == 0
+    assert "table" in res.output
+
+
+def test_stdin_to_stdout():
+    res = runner.invoke(app, ["convert", "-"], input="# 来自 stdin\n")
+    assert res.exit_code == 0, res.output
+    assert "<h1>来自 stdin</h1>" in res.output
+
+
+def test_file_to_stdout():
+    res = runner.invoke(app, ["convert", str(SAMPLE)])
+    assert res.exit_code == 0, res.output
+    assert "<h1>md2html 示例</h1>" in res.output
+    assert "<table>" in res.output
+
+
+def test_full_flag_wraps_document():
+    res = runner.invoke(app, ["convert", str(SAMPLE), "--full", "--title", "演示"])
+    assert res.exit_code == 0, res.output
+    assert res.output.startswith("<!DOCTYPE html>")
+    assert "<title>演示</title>" in res.output
+
+
+def test_fragment_is_default():
+    res = runner.invoke(app, ["convert", str(SAMPLE)])
+    assert "<!DOCTYPE html>" not in res.output
+
+
+def test_no_gfm_drops_table():
+    res = runner.invoke(app, ["convert", str(SAMPLE), "--no-gfm"])
+    assert res.exit_code == 0, res.output
+    assert "<table>" not in res.output
+
+
+def test_output_file_roundtrip(tmp_path: Path):
+    out = tmp_path / "out.html"
+    res = runner.invoke(app, ["convert", str(SAMPLE), "-o", str(out)])
+    assert res.exit_code == 0, res.output
+    assert out.exists()
+    text = out.read_text(encoding="utf-8")
+    assert "<h1>md2html 示例</h1>" in text
+    assert "written:" in res.output
+
+
+def test_missing_input_exits_with_code_2():
+    res = runner.invoke(app, ["convert", "不存在的.md"])
+    assert res.exit_code == 2
+    assert "找不到输入文件" in res.output
+
+
+def test_directory_input_is_rejected(tmp_path: Path):
+    res = runner.invoke(app, ["convert", str(tmp_path)])
+    assert res.exit_code == 2
+    assert "不是普通文件" in res.output
+
+
+def test_escape_html_flag():
+    res = runner.invoke(app, ["convert", "-", "--escape-html"], input="<b>x</b>")
+    assert res.exit_code == 0
+    assert "&lt;b&gt;" in res.output
+
+
+def test_hard_wrap_flag():
+    res = runner.invoke(app, ["convert", "-", "--hard-wrap"], input="a\nb")
+    assert res.exit_code == 0
+    assert "<br" in res.output
