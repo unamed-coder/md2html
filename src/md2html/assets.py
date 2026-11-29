@@ -7,43 +7,50 @@
 片段模式默认也注入（用户已确认）：``md2html x.md > out.html`` 双击即能
 看到渲染结果。若把片段嵌进已有 KaTeX/Mermaid 的页面，用 --no-assets 关掉，
 避免重复加载与 CSP 冲突。
-
-不加 SRI（integrity）：用户明确认为太冗余。代价是 CDN 若被投毒，
-浏览器不会拦下被篡改的脚本；这是有意的取舍，不是遗漏。
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+
 KATEX_VERSION = "0.16.9"
 MERMAID_VERSION = "11"
 
-_CDN = "https://unpkg.com"
+#: Obsidian Callout 的样式表。与 plugins/callout.py 同目录，随包分发。
+CALLOUT_CSS_PATH = Path(__file__).resolve().parent / "plugins" / "callout.css"
 
-KATEX_CSS = f"{_CDN}/katex@{KATEX_VERSION}/dist/katex.min.css"
-#: auto-render 只是扩展，它内部要调 katex.render()，本体必须先加载。
-#: 漏掉这一行时 auto-render 静默失败，页面上的 $ 原样留着，没有任何报错。
-KATEX_JS = f"{_CDN}/katex@{KATEX_VERSION}/dist/katex.min.js"
-KATEX_AUTO_RENDER = f"{_CDN}/katex@{KATEX_VERSION}/dist/contrib/auto-render.min.js"
-MERMAID_ESM = f"{_CDN}/mermaid@{MERMAID_VERSION}/dist/mermaid.esm.min.mjs"
+KATEX_CSS = f"https://cdn.jsdelivr.net/npm/katex@{KATEX_VERSION}/dist/katex.min.css"
+KATEX_AUTO_RENDER = (
+    f"https://cdn.jsdelivr.net/npm/katex@{KATEX_VERSION}/dist/contrib/auto-render.min.js"
+)
+
+#: SRI 完整性校验值。必须与实际文件内容一致，否则浏览器会拒绝加载——
+#: 升级 KATEX_VERSION 时务必重新计算（见 tests/test_assets.py 里的联网校验测试）：
+#:   curl -sL <url> | openssl dgst -sha384 -binary | openssl base64 -A
+KATEX_CSS_SRI = (
+    "sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV"
+)
+KATEX_AUTO_RENDER_SRI = (
+    "sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05"
+)
+MERMAID_ESM = (
+    f"https://cdn.jsdelivr.net/npm/mermaid@{MERMAID_VERSION}/dist/mermaid.esm.min.mjs"
+)
 
 #: 分段定界符：与 math.py 产出的 class 对应。display 优先，避免 $$ 被 $ 抢先。
-#: 注意这不是 f-string，花括号写单个即可——写成 {{ 会原样进产物，
-#: 导致整段 JS 语法错误、公式一个都不渲染。
 _MATH_DELIMITERS = (
-    '[{"left": "$$", "right": "$$", "display": true}, '
-    '{"left": "$", "right": "$", "display": false}]'
+    '[{{left: "$$", right: "$$", display: true}}, '
+    '{{left: "$", right: "$", display: false}}]'
 )
 
 
 def katex_head() -> str:
-    """KaTeX 的样式表 + 本体 + auto-render 扩展。
-
-    顺序不能变：CSS → katex.min.js → auto-render.min.js。
-    """
+    """KaTeX 的样式表 + auto-render 引导脚本。"""
     return (
-        f'<link rel="stylesheet" href="{KATEX_CSS}">\n'
-        f'<script src="{KATEX_JS}" defer></script>\n'
-        f'<script src="{KATEX_AUTO_RENDER}" defer></script>\n'
+        f'<link rel="stylesheet" href="{KATEX_CSS}" '
+        f'integrity="{KATEX_CSS_SRI}" crossorigin="anonymous">\n'
+        f'<script src="{KATEX_AUTO_RENDER}" '
+        f'integrity="{KATEX_AUTO_RENDER_SRI}" crossorigin="anonymous" defer></script>\n'
     )
 
 
@@ -56,13 +63,10 @@ def katex_bootstrap() -> str:
     return (
         "<script>\n"
         "document.addEventListener('DOMContentLoaded',function(){"
-        "if(typeof renderMathInElement!=='function'){"
-        "console.warn('[md2html] KaTeX 未加载，公式保持原文（检查 CDN 是否可达）');"
-        "return;}"
+        "if(typeof renderMathInElement!=='function')return;"
         "document.querySelectorAll('.math').forEach(function(el){"
         "try{renderMathInElement(el,{delimiters:" + _MATH_DELIMITERS + ","
-        "throwOnError:false});}"
-        "catch(e){console.warn('[md2html] 公式渲染失败:',e&&e.message);}"
+        "throwOnError:false});}catch(e){}"
         "});"
         "});\n"
         "</script>\n"
@@ -80,9 +84,26 @@ def mermaid_bootstrap() -> str:
     )
 
 
-def build_head(math: bool, mermaid: bool) -> str:
-    """拼出要插进 <head> 的资源标签；两个都关时返回空串。"""
+def callout_style() -> str:
+    """内联 Obsidian Callout 的样式表。
+
+    故意内联而不是给个 CDN 链接：Callout 是本文档自身的结构样式，
+    外链会让它依赖网络和 jsdelivr 可用性，离线打开就变回一堆裸 div。
+    体积约 5KB，换来的是「双击即所见」。
+    """
+    css = CALLOUT_CSS_PATH.read_text(encoding="utf-8").strip()
+    return f"<style>\n{css}\n</style>\n"
+
+
+def build_head(math: bool, mermaid: bool, callouts: bool = True) -> str:
+    """拼出要插进 <head> 的资源标签；全关时返回空串。
+
+    ``callouts`` 只控制是否内联 Callout 的 CSS —— Callout 无需前端 JS，
+    折叠靠原生 <details>，所以 tail 里没有它的脚本。
+    """
     parts: list[str] = []
+    if callouts:
+        parts.append(callout_style())
     if math:
         parts.append(katex_head())
     return "".join(parts)

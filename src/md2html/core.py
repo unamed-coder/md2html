@@ -102,11 +102,13 @@ def convert(text: str, options: RenderOptions | None = None) -> str:
 def _inject_fragment(body: str, options: RenderOptions) -> str:
     """片段模式下附带前端资源。
 
-    没有 <html> 可挂，就把 link 放在片段最前、引导脚本放在最后。
-    浏览器对 body 外的 <link>/<script> 容错良好，而这样能保持
+    没有 <html> 可挂，就把 style/link 放在片段最前、引导脚本放在最后。
+    浏览器对 body 外的 <link>/<style>/<script> 容错良好，而这样能保持
     「单文件、双击即渲染」的可用性。不需要时 --no-assets 关掉。
     """
-    head = build_head(math=options.math, mermaid=options.mermaid)
+    head = build_head(
+        math=options.math, mermaid=options.mermaid, callouts=options.callouts
+    )
     tail = build_tail(math=options.math, mermaid=options.mermaid)
     if not head and not tail:
         return body
@@ -120,7 +122,9 @@ def wrap_document(body: str, title: str, options: RenderOptions | None = None) -
     不传则不注入，保持旧行为（纯静态页面）。
     """
     opts = options
-    head_extra = build_head(math=opts.math, mermaid=opts.mermaid) if opts else ""
+    head_extra = (
+        build_head(math=opts.math, mermaid=opts.mermaid, callouts=opts.callouts) if opts else ""
+    )
     tail = build_tail(math=opts.math, mermaid=opts.mermaid) if opts else ""
     return (
         "<!DOCTYPE html>\n"
