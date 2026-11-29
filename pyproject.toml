@@ -23,3 +23,8 @@ build-backend = "uv_build"
 dev = [
     "pytest>=9.2.0",
 ]
+
+[tool.pytest.ini_options]
+markers = [
+    "network: 需要联网访问 CDN 的测试，离线用 -m 'not network' 跳过",
+]

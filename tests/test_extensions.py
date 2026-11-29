@@ -7,6 +7,10 @@
 
 from __future__ import annotations
 
+import json
+import re
+import tempfile
+
 import pytest
 
 from md2html.assets import (
@@ -150,11 +154,22 @@ def test_callout_css_injected_by_default():
     assert ".callout" in html
     assert "--callout-warning" in html
     assert ".md2html .callout" in html  # 作用域收在 .md2html 下，不污染宿主页面
+    assert html.count('class="md2html"') == 1  # 正文必须裹一层作用域节点，否则变量全失效
 
 
 def test_callout_css_not_injected_when_disabled():
     head = build_head(math=False, mermaid=False, callouts=False)
     assert head == ""
+
+
+def test_no_assets_drops_everything():
+    html = convert("# hi", RenderOptions(assets=False))
+    # 断言所有已知 CDN 域名，而不是某一家——否则换 CDN 后这条会假通过
+    for host in ("cdn.jsdelivr.net", "unpkg.com", "esm.sh"):
+        assert host not in html
+    assert "<script" not in html
+    # callout 的样式表同样要跟着关掉，否则 --no-assets 并不可信
+    assert "<style" not in html
 
 
 def test_callout_css_scoped_does_not_leak():
@@ -197,3 +212,124 @@ def test_two_callouts_in_a_row():
     html = convert("> [!note] 一\n> a\n\n> [!tip] 二\n> b\n", RenderOptions(assets=False))
     assert html.count('class="callout"') == 2
     assert "<p>b</p>" in html
+
+
+# ---------- KaTeX 窄规则（对齐 Obsidian / Pandoc）----------
+# 判定表：金额与带空格的伪公式必须保持纯文本，真公式必须渲染。
+# 任何一条翻转都意味着用户文档里的价格会被吃进 KaTeX。
+
+@pytest.mark.parametrize(
+    ("src", "want_math"),
+    [
+        ("价格 $5 和 $10", False),      # 闭 $ 后紧跟数字
+        ("花了 $5，赚了 $10", False),    # 同上，多个金额
+        ("$5", False),                 # 开 $ 后是数字
+        ("$ x+1 $", False),            # 两端带空格
+        ("$x+1", False),               # 不成对
+        ("$x$2", False),               # 公式紧贴数字（已知取舍）
+        ("$E=mc^2$", True),
+        ("中文$\\alpha+\\beta$测试", True),   # 紧贴中文要能过
+        ("a$bc$def", True),            # 非标准紧贴
+        ("2 + $x$", True),
+        ("$a_{i+1}$", True),
+        ("**$x$**", True),             # 加粗内嵌公式
+    ],
+)
+def test_math_dollar_rule(src, want_math):
+    html = convert(src + "\n")
+    assert ('class="math"' in html) is want_math, f"{src!r} -> {html!r}"
+
+
+@pytest.mark.parametrize("src", ["价格 $5 和 $10", "花了 $5，赚了 $10", "$x$2"])
+def test_dollar_amount_keeps_every_character(src):
+    """被判为文本的 $ 必须原样留在产物里，一个都不能吞。"""
+    html = convert(src + "\n")
+    assert src in html
+
+
+def test_katex_bootstrap_is_valid_js():
+    """产物里的引导脚本必须能过 JS 语法检查。
+
+    这里曾长期带着 f-string 残留的 "{{left: ...}}"，整段脚本语法错误、
+    公式一个都不渲染，而所有字符串断言都照样通过——只有真去 parse 才抓得到。
+    """
+    import shutil
+    import subprocess
+
+    if not shutil.which("node"):
+        pytest.skip("需要 node 做 JS 语法校验")
+
+    html = convert("# hi")
+    scripts = re.findall(r"<script>(.*?)</script>", html, re.S)
+    assert scripts, "产物里没有内联引导脚本"
+
+    for i, body in enumerate(scripts):
+        proc = subprocess.run(
+            ["node", "--check"], input=body, text=True, capture_output=True
+        )
+        assert proc.returncode == 0, f"第 {i} 段内联 JS 语法错误: {proc.stderr}"
+
+    #  regression：定界符曾被写成 f-string 残留的 "{{left: ...}}"，
+    # 那段是非法对象字面量。node --check 抓不到（它在字符串里），所以这里额外看一眼。
+    assert '"left": "$"' in html
+    assert "{left:" not in html
+
+
+def test_katex_loads_core_before_auto_render():
+    """auto-render 内部要调 katex.render()，本体必须在它之前引入。
+
+    漏掉 katex.min.js 时 auto-render 静默失败，$ 原样留在页面上且无任何报错。
+    """
+    from md2html.assets import KATEX_AUTO_RENDER, KATEX_JS
+
+    head = build_head(math=True, mermaid=False)
+    assert head.index(KATEX_JS) < head.index(KATEX_AUTO_RENDER)
+
+
+def test_callout_has_color_in_browser():
+    """回归：callout 必须有真实颜色。
+
+    曾经因为产物缺少 .md2html 外壳节点、以及 CSS 锚定方式把选择器
+    展开成 ".md2html .md2html .callout"，导致调色板变量全部失效、
+    底色算成透明。只断言 CSS 文本里含 ".md2html" 是抓不到的——
+    文本一直在，只是选择器不命中。这里用真实浏览器读计算样式。
+    """
+    import shutil
+    import subprocess
+
+    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    if not chrome:
+        pytest.skip("无 Chrome，跳过计算样式校验")
+
+    html = convert("> [!warning] 注意\n> 内容\n", RenderOptions(full_document=True))
+    with tempfile.NamedTemporaryFile(suffix=".html", delete=False, mode="w", encoding="utf-8") as f:
+        f.write(html)
+        path = f.name
+    script = (
+        "const p=require('/usr/local/lib/node_modules/puppeteer');"
+        "(async()=>{const b=await p.launch({args:['--no-sandbox'],"
+        "executablePath:" + repr(chrome) + "});"
+        "const pg=await b.newPage();await pg.goto('file://" + path + "',{waitUntil:'load'});"
+        "const r=await pg.evaluate(()=>{const c=document.querySelector('.callout');"
+        "const t=c.querySelector('.callout-title');"
+        "return [getComputedStyle(c).getPropertyValue('--callout-color').trim(),"
+        "getComputedStyle(c).backgroundColor,getComputedStyle(t).color];});"
+        "console.log(JSON.stringify(r));await b.close();})();"
+    )
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr[-400:]
+    color, bg, title = json.loads(out.stdout.strip().splitlines()[-1])
+    assert color, "--callout-color 未解析：调色板变量失效"
+    assert bg not in ("rgba(0, 0, 0, 0)", "transparent"), f"callout 底色透明: {bg}"
+    assert title != "rgb(0, 0, 0)", f"标题色未生效: {title}"
+    assert color == "#ec7500", f"warning 应为橙色，实得 {color}"
+
+
+def test_callout_scoped_selector_anchored_to_root():
+    """锚定后的选择器不得要求 .md2html 嵌套在自身之内。"""
+    from md2html.assets import callout_style
+
+    css = callout_style()
+    assert ":is(.md2html) .callout" in css
+    # 展开后不能出现 ".md2html .md2html" 这种自嵌套
+    assert ".md2html .md2html" not in css.replace(":is(.md2html) .md2html", "")

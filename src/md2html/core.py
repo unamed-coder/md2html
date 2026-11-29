@@ -10,7 +10,7 @@ from typing import Callable, Iterable
 
 import mistune
 
-from .assets import build_head, build_tail
+from .assets import SCOPE_CLASS, build_head, build_tail
 from .plugins.callout import callout
 from .plugins.math import math
 from .plugins.mermaid import mermaid
@@ -112,7 +112,9 @@ def _inject_fragment(body: str, options: RenderOptions) -> str:
     tail = build_tail(math=options.math, mermaid=options.mermaid)
     if not head and not tail:
         return body
-    return f"{head}{body}{tail}"
+    # CSS 全部规则收在 .md2html 下（见 assets.SCOPE_CLASS），片段没有外层节点
+    # 可挂，就自己裹一层。少了它调色板变量全部失效，callout 会没有颜色。
+    return f"{head}{_scope(body)}{tail}"
 
 
 def wrap_document(body: str, title: str, options: RenderOptions | None = None) -> str:
@@ -136,11 +138,16 @@ def wrap_document(body: str, title: str, options: RenderOptions | None = None) -
         f"{head_extra}"
         "</head>\n"
         "<body>\n"
-        f"{body}\n"
+        f'{_scope(body)}\n'
         f"{tail}"
         "</body>\n"
         "</html>\n"
     )
+
+
+def _scope(body: str) -> str:
+    """给正文套上作用域节点，让 .md2html 前缀的选择器能命中。"""
+    return f'<div class="{SCOPE_CLASS}">\n{body}\n</div>'
 
 
 def available_plugins() -> Iterable[str]:
