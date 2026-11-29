@@ -14,10 +14,13 @@ from __future__ import annotations
 KATEX_VERSION = "0.16.9"
 MERMAID_VERSION = "11"
 
-KATEX_CSS = f"https://cdn.jsdelivr.net/npm/katex@{KATEX_VERSION}/dist/katex.min.css"
-KATEX_AUTO_RENDER = (
-    f"https://cdn.jsdelivr.net/npm/katex@{KATEX_VERSION}/dist/contrib/auto-render.min.js"
-)
+_CDN = "https://unpkg.com"
+
+KATEX_CSS = f"{_CDN}/katex@{KATEX_VERSION}/dist/katex.min.css"
+#: auto-render 只是扩展，它内部要调 katex.render()，本体必须先加载。
+#: 漏掉这一行时 auto-render 静默失败，页面上的 $ 原样留着，没有任何报错。
+KATEX_JS = f"{_CDN}/katex@{KATEX_VERSION}/dist/katex.min.js"
+KATEX_AUTO_RENDER = f"{_CDN}/katex@{KATEX_VERSION}/dist/contrib/auto-render.min.js"
 
 #: SRI 完整性校验值。必须与实际文件内容一致，否则浏览器会拒绝加载——
 #: 升级 KATEX_VERSION 时务必重新计算（见 tests/test_assets.py 里的联网校验测试）：
@@ -25,25 +28,33 @@ KATEX_AUTO_RENDER = (
 KATEX_CSS_SRI = (
     "sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV"
 )
+KATEX_JS_SRI = (
+    "sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8"
+)
 KATEX_AUTO_RENDER_SRI = (
     "sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05"
 )
-MERMAID_ESM = (
-    f"https://cdn.jsdelivr.net/npm/mermaid@{MERMAID_VERSION}/dist/mermaid.esm.min.mjs"
-)
+MERMAID_ESM = f"{_CDN}/mermaid@{MERMAID_VERSION}/dist/mermaid.esm.min.mjs"
 
 #: 分段定界符：与 math.py 产出的 class 对应。display 优先，避免 $$ 被 $ 抢先。
+#: 注意这不是 f-string，花括号写单个即可——写成 {{ 会原样进产物，
+#: 导致整段 JS 语法错误、公式一个都不渲染。
 _MATH_DELIMITERS = (
-    '[{{left: "$$", right: "$$", display: true}}, '
-    '{{left: "$", right: "$", display: false}}]'
+    '[{"left": "$$", "right": "$$", "display": true}, '
+    '{"left": "$", "right": "$", "display": false}]'
 )
 
 
 def katex_head() -> str:
-    """KaTeX 的样式表 + auto-render 引导脚本。"""
+    """KaTeX 的样式表 + 本体 + auto-render 扩展。
+
+    顺序不能变：CSS → katex.min.js → auto-render.min.js。
+    """
     return (
         f'<link rel="stylesheet" href="{KATEX_CSS}" '
         f'integrity="{KATEX_CSS_SRI}" crossorigin="anonymous">\n'
+        f'<script src="{KATEX_JS}" '
+        f'integrity="{KATEX_JS_SRI}" crossorigin="anonymous" defer></script>\n'
         f'<script src="{KATEX_AUTO_RENDER}" '
         f'integrity="{KATEX_AUTO_RENDER_SRI}" crossorigin="anonymous" defer></script>\n'
     )
@@ -58,10 +69,13 @@ def katex_bootstrap() -> str:
     return (
         "<script>\n"
         "document.addEventListener('DOMContentLoaded',function(){"
-        "if(typeof renderMathInElement!=='function')return;"
+        "if(typeof renderMathInElement!=='function'){"
+        "console.warn('[md2html] KaTeX 未加载，公式保持原文（检查 CDN 是否可达）');"
+        "return;}"
         "document.querySelectorAll('.math').forEach(function(el){"
         "try{renderMathInElement(el,{delimiters:" + _MATH_DELIMITERS + ","
-        "throwOnError:false});}catch(e){}"
+        "throwOnError:false});}"
+        "catch(e){console.warn('[md2html] 公式渲染失败:',e&&e.message);}"
         "});"
         "});\n"
         "</script>\n"

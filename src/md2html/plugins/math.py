@@ -24,8 +24,33 @@ if TYPE_CHECKING:
 # 块级：$$ ... $$，支持多行。必须出现在行首（允许缩进），否则「文字 $$x$$」
 # 会被行内规则先匹配成空内容，导致吞掉后面的文本。
 BLOCK_MATH: str = r"^(?: {0,3})\$\$(?P<block_math_body>[\s\S]*?)\$\$\s*(?:\n|$)"
-# 行内：$ ... $，内部不能有换行，两端不能是数字（避免 5$ 和 $5 误判）
-INLINE_MATH: str = r"(?<![$\w])\$(?P<inline_math_body>[^\n$]+?)\$(?![\d])"
+
+# 行内：$ ... $。这里刻意做得比「见到一对 $ 就算」窄得多，采用 Obsidian /
+# Pandoc 的窄规则，目的是让 "$5 和 $10" 这类金额永远保持纯文本：
+#   1. 开 $ 后紧跟数字        -> 金额（$5），不算公式
+#   2. 开 $ 后是空白          -> "costs $ 5" 不算公式
+#   3. 闭 $ 前是空白          -> "$ x+1 $" 不算公式
+#   4. 闭 $ 后紧跟数字        -> "$5 和 $10" 的闭美元不算数
+# 左侧只排除 $ 本身（防止 **$x$** 的开美元被当成上一个的闭美元），
+# 所以 a$bc$def、中文$...$测试 这类紧贴写法仍然有效。
+# 已知取舍：$x$2 这种「公式紧跟数字」写不出来，会当纯文本。Obsidian 同样如此，
+# 用一条金额安全换掉这个小众写法，划算。
+INLINE_MATH: str = r"(?<!\$)\$(?P<inline_math_body>[^\n$]+?)\$(?![\$\d])"
+
+
+def _is_currency_or_space(body: str) -> bool:
+    """判断这次匹配是否其实是金额/带空格的伪公式，应当退回纯文本。
+
+    规则 4（闭 $ 后紧跟数字）由 INLINE_MATH 末尾的 ``(?![$0-9])`` 承担，
+    这里只需看 body 自身。
+    """
+    if not body or not body.strip():
+        return True
+    if body[0].isdigit():                          # 规则 1：$5
+        return True
+    if body[0].isspace() or body[-1].isspace():    # 规则 2、3：$ x $
+        return True
+    return False
 
 
 def parse_block_math(block: "Any", m: Match[str], state: "BlockState") -> int | None:
@@ -38,10 +63,13 @@ def parse_block_math(block: "Any", m: Match[str], state: "BlockState") -> int | 
 
 
 def parse_inline_math(inline: "Any", m: Match[str], state: "InlineState") -> int:
-    body = m.group("inline_math_body").strip()
-    if not body:
+    """返回 0 表示「这次不算公式」，mistune 会把原文当普通文本留着。"""
+    body = m.group("inline_math_body")
+    if _is_currency_or_space(body):
         return 0
-    state.append_token({"type": "inline_math", "attrs": {"code": body}})
+    state.append_token(
+        {"type": "inline_math", "attrs": {"code": body.strip()}}
+    )
     return m.end()
 
 

@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from md2html.assets import (
@@ -165,7 +167,9 @@ def test_fragment_injects_assets_by_default():
 
 def test_no_assets_drops_everything():
     html = convert("# hi", RenderOptions(assets=False))
-    assert "cdn.jsdelivr.net" not in html
+    # 断言所有已知 CDN 域名，而不是某一家——否则换 CDN 后这条会假通过
+    for host in ("cdn.jsdelivr.net", "unpkg.com", "esm.sh"):
+        assert host not in html
     assert "<script" not in html
 
 
@@ -212,3 +216,75 @@ def test_two_callouts_in_a_row():
     html = convert("> [!note] 一\n> a\n\n> [!tip] 二\n> b\n")
     assert html.count('class="md2html-callout"') == 2
     assert "<p>b</p>" in html
+
+
+# ---------- KaTeX 窄规则（对齐 Obsidian / Pandoc）----------
+# 判定表：金额与带空格的伪公式必须保持纯文本，真公式必须渲染。
+# 任何一条翻转都意味着用户文档里的价格会被吃进 KaTeX。
+
+@pytest.mark.parametrize(
+    ("src", "want_math"),
+    [
+        ("价格 $5 和 $10", False),      # 闭 $ 后紧跟数字
+        ("花了 $5，赚了 $10", False),    # 同上，多个金额
+        ("$5", False),                 # 开 $ 后是数字
+        ("$ x+1 $", False),            # 两端带空格
+        ("$x+1", False),               # 不成对
+        ("$x$2", False),               # 公式紧贴数字（已知取舍）
+        ("$E=mc^2$", True),
+        ("中文$\\alpha+\\beta$测试", True),   # 紧贴中文要能过
+        ("a$bc$def", True),            # 非标准紧贴
+        ("2 + $x$", True),
+        ("$a_{i+1}$", True),
+        ("**$x$**", True),             # 加粗内嵌公式
+    ],
+)
+def test_math_dollar_rule(src, want_math):
+    html = convert(src + "\n")
+    assert ('class="math"' in html) is want_math, f"{src!r} -> {html!r}"
+
+
+@pytest.mark.parametrize("src", ["价格 $5 和 $10", "花了 $5，赚了 $10", "$x$2"])
+def test_dollar_amount_keeps_every_character(src):
+    """被判为文本的 $ 必须原样留在产物里，一个都不能吞。"""
+    html = convert(src + "\n")
+    assert src in html
+
+
+def test_katex_bootstrap_is_valid_js():
+    """产物里的引导脚本必须能过 JS 语法检查。
+
+    这里曾长期带着 f-string 残留的 "{{left: ...}}"，整段脚本语法错误、
+    公式一个都不渲染，而所有字符串断言都照样通过——只有真去 parse 才抓得到。
+    """
+    import shutil
+    import subprocess
+
+    if not shutil.which("node"):
+        pytest.skip("需要 node 做 JS 语法校验")
+
+    html = convert("# hi")
+    scripts = re.findall(r"<script>(.*?)</script>", html, re.S)
+    assert scripts, "产物里没有内联引导脚本"
+
+    for i, body in enumerate(scripts):
+        proc = subprocess.run(
+            ["node", "--check"], input=body, text=True, capture_output=True
+        )
+        assert proc.returncode == 0, f"第 {i} 段内联 JS 语法错误: {proc.stderr}"
+
+    #  regression：定界符曾被写成 f-string 残留的 "{{left: ...}}"，
+    # 那段是非法对象字面量。node --check 抓不到（它在字符串里），所以这里额外看一眼。
+    assert '"left": "$"' in html
+    assert "{left:" not in html
+
+
+def test_katex_loads_core_before_auto_render():
+    """auto-render 内部要调 katex.render()，本体必须在它之前引入。
+
+    漏掉 katex.min.js 时 auto-render 静默失败，$ 原样留在页面上且无任何报错。
+    """
+    from md2html.assets import KATEX_AUTO_RENDER, KATEX_JS
+
+    head = build_head(math=True, mermaid=False)
+    assert head.index(KATEX_JS) < head.index(KATEX_AUTO_RENDER)
