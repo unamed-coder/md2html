@@ -7,6 +7,9 @@
 片段模式默认也注入（用户已确认）：``md2html x.md > out.html`` 双击即能
 看到渲染结果。若把片段嵌进已有 KaTeX/Mermaid 的页面，用 --no-assets 关掉，
 避免重复加载与 CSP 冲突。
+
+不加 SRI（integrity）：用户明确认为太冗余。代价是 CDN 若被投毒，
+浏览器不会拦下被篡改的脚本；这是有意的取舍，不是遗漏。
 """
 
 from __future__ import annotations
@@ -21,19 +24,6 @@ KATEX_CSS = f"{_CDN}/katex@{KATEX_VERSION}/dist/katex.min.css"
 #: 漏掉这一行时 auto-render 静默失败，页面上的 $ 原样留着，没有任何报错。
 KATEX_JS = f"{_CDN}/katex@{KATEX_VERSION}/dist/katex.min.js"
 KATEX_AUTO_RENDER = f"{_CDN}/katex@{KATEX_VERSION}/dist/contrib/auto-render.min.js"
-
-#: SRI 完整性校验值。必须与实际文件内容一致，否则浏览器会拒绝加载——
-#: 升级 KATEX_VERSION 时务必重新计算（见 tests/test_assets.py 里的联网校验测试）：
-#:   curl -sL <url> | openssl dgst -sha384 -binary | openssl base64 -A
-KATEX_CSS_SRI = (
-    "sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV"
-)
-KATEX_JS_SRI = (
-    "sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8"
-)
-KATEX_AUTO_RENDER_SRI = (
-    "sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05"
-)
 MERMAID_ESM = f"{_CDN}/mermaid@{MERMAID_VERSION}/dist/mermaid.esm.min.mjs"
 
 #: 分段定界符：与 math.py 产出的 class 对应。display 优先，避免 $$ 被 $ 抢先。
@@ -51,12 +41,9 @@ def katex_head() -> str:
     顺序不能变：CSS → katex.min.js → auto-render.min.js。
     """
     return (
-        f'<link rel="stylesheet" href="{KATEX_CSS}" '
-        f'integrity="{KATEX_CSS_SRI}" crossorigin="anonymous">\n'
-        f'<script src="{KATEX_JS}" '
-        f'integrity="{KATEX_JS_SRI}" crossorigin="anonymous" defer></script>\n'
-        f'<script src="{KATEX_AUTO_RENDER}" '
-        f'integrity="{KATEX_AUTO_RENDER_SRI}" crossorigin="anonymous" defer></script>\n'
+        f'<link rel="stylesheet" href="{KATEX_CSS}">\n'
+        f'<script src="{KATEX_JS}" defer></script>\n'
+        f'<script src="{KATEX_AUTO_RENDER}" defer></script>\n'
     )
 
 
