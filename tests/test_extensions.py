@@ -211,4 +211,4 @@ def test_lazy_continuation_does_not_swallow_next_callout():
 def test_two_callouts_in_a_row():
     html = convert("> [!note] 一\n> a\n\n> [!tip] 二\n> b\n")
     assert html.count('class="md2html-callout"') == 2
-    assert "> b<" in html
+    assert "<p>b</p>" in html

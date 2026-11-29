@@ -65,7 +65,8 @@ def _strip_quote_prefix(line: str) -> str | None:
     return text.rstrip("\n")
 
 
-#: 能打破引用宽松续行的块起始语法（CommonMark Example 249 的 break 集合）。
+#: 空行之后如果下一行是这些块起始语法，就认为属于新块、本次 callout 结束。
+#: 注意这只是与常见行为接近的近似规则，未跑 CommonMark 一致性套件。
 #: 用的是 mistune 自己的规则 pattern，行为与内置 block_quote 对齐，不另造语法。
 _BREAK_RULE_NAMES = ("fenced_code", "list", "block_html", "indent_code", "block_quote")
 _BREAK_PATTERN: str = "^(?:" + "|".join(
@@ -121,7 +122,9 @@ def parse_callout(block: "Any", m: Match[str], state: "BlockState") -> int | Non
         cut -= 1
     body_lines = [s for s in segments[:cut] if s is not None]
     if cut < len(segments):
-        pos = _line_start_after(state, header_end, cut)
+        # cut 之前共有 cut 个「非空行 + 空行」行组，每组占一行正文加若干空行。
+        # 这里不需要精确行号：只要把 pos 退回末尾空行之前即可，外层会从空行重新匹配。
+        pos = header_end + cut
 
     ctype = m.group("type")
     icon, color = _meta(ctype)
