@@ -88,7 +88,9 @@ def test_title_is_escaped():
 
 
 def test_empty_input_is_safe():
-    assert convert("").strip() == ""
+    """空输入不炸；关掉资源注入时正文确实为空。"""
+    assert isinstance(convert(""), str)
+    assert convert("", RenderOptions(assets=False)).strip() == ""
 
 
 def test_unclosed_fence_does_not_raise():

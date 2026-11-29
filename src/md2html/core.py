@@ -6,16 +6,29 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable
+from typing import Callable, Iterable
 
 import mistune
 
+from .assets import build_head, build_tail
+from .plugins.callout import callout
+from .plugins.math import math
+from .plugins.mermaid import mermaid
+
+#: mistune 内置、可按名字启用的 GFM 风格扩展
 DEFAULT_PLUGINS: tuple[str, ...] = (
     "table",
     "strikethrough",
     "task_lists",
     "footnotes",
 )
+
+#: 本工具自研扩展。名字 -> 插件函数，供 plugins 命令与测试列举
+EXTENSIONS: dict[str, Callable[[mistune.Markdown], None]] = {
+    "callouts": callout,
+    "mermaid": mermaid,
+    "math": math,
+}
 
 
 @dataclass(frozen=True)
@@ -32,17 +45,45 @@ class RenderOptions:
     full_document: bool = False
     title: str = "Converted Document"
 
+    #: Obsidian Callout（> [!note] 提示块）。改变 HTML 结构本身
+    callouts: bool = True
+    #: Mermaid 代码块 -> <pre class="mermaid">，由前端画图
+    mermaid: bool = True
+    #: KaTeX 公式：$...$ / $$...$$ 标记为 .math，由前端排版
+    math: bool = True
+    #: 是否在输出里注入 KaTeX/Mermaid 的 CDN 资源与引导脚本。
+    #: 默认注入，保证产物双击可看；嵌进自有页面时关掉
+    assets: bool = True
+
     @property
     def plugins(self) -> tuple[str, ...]:
         return DEFAULT_PLUGINS if self.gfm else ()
 
+    @property
+    def extensions(self) -> tuple[str, ...]:
+        """按开关收集自研扩展名。"""
+        names: list[str] = []
+        if self.callouts:
+            names.append("callouts")
+        if self.mermaid:
+            names.append("mermaid")
+        if self.math:
+            names.append("math")
+        return tuple(names)
+
 
 def create_converter(options: RenderOptions):
-    """按选项构造一个可复用的 mistune Markdown 实例。"""
+    """按选项构造一个可复用的 mistune Markdown 实例。
+
+    自研扩展以插件函数形式传入，内置 GFM 扩展以名字传入——mistune 的
+    create_markdown 两种都接受，混在一个列表里即可。
+    """
+    plugin_specs: list = list(options.plugins)
+    plugin_specs.extend(EXTENSIONS[name] for name in options.extensions)
     return mistune.create_markdown(
         escape=options.escape,
         hard_wrap=options.hard_wrap,
-        plugins=list(options.plugins) or None,
+        plugins=plugin_specs or None,
     )
 
 
@@ -52,12 +93,35 @@ def convert(text: str, options: RenderOptions | None = None) -> str:
     converter = create_converter(opts)
     body = converter(text)
     if opts.full_document:
-        return wrap_document(body, opts.title)
+        return wrap_document(body, opts.title, options=opts)
+    if opts.assets:
+        return _inject_fragment(body, opts)
     return body
 
 
-def wrap_document(body: str, title: str) -> str:
-    """把 HTML 片段包成一个最小可用的 HTML5 页面。"""
+def _inject_fragment(body: str, options: RenderOptions) -> str:
+    """片段模式下附带前端资源。
+
+    没有 <html> 可挂，就把 link 放在片段最前、引导脚本放在最后。
+    浏览器对 body 外的 <link>/<script> 容错良好，而这样能保持
+    「单文件、双击即渲染」的可用性。不需要时 --no-assets 关掉。
+    """
+    head = build_head(math=options.math, mermaid=options.mermaid)
+    tail = build_tail(math=options.math, mermaid=options.mermaid)
+    if not head and not tail:
+        return body
+    return f"{head}{body}{tail}"
+
+
+def wrap_document(body: str, title: str, options: RenderOptions | None = None) -> str:
+    """把 HTML 片段包成一个可用的 HTML5 页面。
+
+    ``options`` 给出时会把 KaTeX/Mermaid 的资源插进 <head> 与 </body> 前；
+    不传则不注入，保持旧行为（纯静态页面）。
+    """
+    opts = options
+    head_extra = build_head(math=opts.math, mermaid=opts.mermaid) if opts else ""
+    tail = build_tail(math=opts.math, mermaid=opts.mermaid) if opts else ""
     return (
         "<!DOCTYPE html>\n"
         '<html lang="en">\n'
@@ -65,14 +129,16 @@ def wrap_document(body: str, title: str) -> str:
         '<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f"<title>{mistune.escape(title, quote=False)}</title>\n"
+        f"{head_extra}"
         "</head>\n"
         "<body>\n"
         f"{body}\n"
+        f"{tail}"
         "</body>\n"
         "</html>\n"
     )
 
 
 def available_plugins() -> Iterable[str]:
-    """当前 mistune 版本里可以直接按名字启用的插件。"""
+    """当前可按名字启用的内置插件。"""
     return DEFAULT_PLUGINS

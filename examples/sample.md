@@ -34,3 +34,31 @@ def hello(name: str) -> str:
 脚注示例[^note]。
 
 [^note]: 这是脚注内容。
+
+## Obsidian Callout
+
+> [!warning] 注意
+> Callout 正文里的 **加粗**、`代码` 和列表都会正常解析：
+> - 第一项
+> - 第二项
+
+> [!faq]- 点击展开的折叠块
+> 折叠内容。
+
+## Mermaid 流程图
+
+```mermaid
+graph TD
+  A[写 Markdown] --> B{md2html convert}
+  B --> C[浏览器渲染]
+  B -- 出错 --> D[看 stderr]
+```
+
+## KaTeX 公式
+
+行内公式 $E = mc^2$，下标 $a_{i+1}$ 不会被 Markdown 吃掉。
+金额 $5 和 $10 不是公式。
+
+$$
+\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}
+$$

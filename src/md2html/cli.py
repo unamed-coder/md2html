@@ -9,7 +9,7 @@ from typing import Annotated
 import typer
 
 from ._version import __version__
-from .core import DEFAULT_PLUGINS, RenderOptions, convert
+from .core import DEFAULT_PLUGINS, EXTENSIONS, RenderOptions, convert
 
 app = typer.Typer(
     name="md2html",
@@ -63,6 +63,26 @@ TitleOpt = Annotated[
     str,
     typer.Option("--title", help="--full 模式下使用的 <title>。"),
 ]
+CalloutsOpt = Annotated[
+    bool,
+    typer.Option("--callouts/--no-callouts", help="识别 Obsidian Callout（> [!note] 提示块），默认开。"),
+]
+MermaidOpt = Annotated[
+    bool,
+    typer.Option("--mermaid/--no-mermaid", help="把 ```mermaid 代码块交给前端 mermaid.js 画图，默认开。"),
+]
+MathOpt = Annotated[
+    bool,
+    typer.Option("--math/--no-math", help="把 $...$ / $$...$$ 交给前端 KaTeX 排版，默认开。"),
+]
+AssetsOpt = Annotated[
+    bool,
+    typer.Option(
+        "--assets/--no-assets",
+        help="注入 KaTeX/Mermaid 的 CDN 资源与引导脚本，默认开。"
+        "把片段嵌进自有页面时关掉，避免重复加载。",
+    ),
+]
 
 
 @app.command("convert")
@@ -74,6 +94,10 @@ def convert_cmd(
     escape_html: EscapeOpt = False,
     hard_wrap: HardWrapOpt = False,
     title: TitleOpt = "Converted Document",
+    callouts: CalloutsOpt = True,
+    mermaid: MermaidOpt = True,
+    math: MathOpt = True,
+    assets: AssetsOpt = True,
 ) -> None:
     """把 Markdown 文件（或 stdin）转成 HTML。"""
     text = _read_input(input)
@@ -83,6 +107,10 @@ def convert_cmd(
         gfm=not no_gfm,
         full_document=full,
         title=title,
+        callouts=callouts,
+        mermaid=mermaid,
+        math=math,
+        assets=assets,
     )
     html = convert(text, options)
 
@@ -96,9 +124,13 @@ def convert_cmd(
 
 @app.command("plugins")
 def plugins_cmd() -> None:
-    """列出当前启用的扩展语法插件。"""
+    """列出可用的扩展语法：内置 GFM 插件与本工具自研扩展。"""
+    typer.echo("[builtin]")
     for name in DEFAULT_PLUGINS:
-        typer.echo(name)
+        typer.echo(f"  {name}")
+    typer.echo("[extension]")
+    for name, func in EXTENSIONS.items():
+        typer.echo(f"  {name}  ({func.__module__})")
 
 
 def _read_input(source: str) -> str:

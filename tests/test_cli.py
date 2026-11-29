@@ -1,4 +1,10 @@
-"""CLI 冒烟测试：用 CliRunner 跑真实命令，覆盖 stdin / 文件 / 输出文件 / 退出码。"""
+"""CLI 冒烟测试：用 CliRunner 跑真实命令，覆盖 stdin / 文件 / 输出文件 / 退出码。
+
+关于 rich 首次导入：typer 生成 help 时惰性 import rich.markdown，某些环境
+（含本沙盒）该导入要数秒，会拖慢第一条走 help 路径的用例。这不是 CLI 的
+缺陷——真实 convert 调用是毫秒级。因此用 session 级 fixture 预热一次，
+避免把环境开销摊到某个用例头上造成假超时。
+"""
 
 from __future__ import annotations
 
@@ -13,10 +19,26 @@ runner = CliRunner()
 SAMPLE = Path(__file__).resolve().parent.parent / "examples" / "sample.md"
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _warm_up_rich():
+    """先付掉 rich 的首次导入成本，再跑用例。"""
+    runner.invoke(app, ["--help"])
+    runner.invoke(app, ["plugins"])
+
+
 def test_help_smoke():
     res = runner.invoke(app, ["--help"])
     assert res.exit_code == 0
     assert "convert" in res.output
+    assert "plugins" in res.output
+
+
+def test_convert_help_lists_new_flags():
+    """三个扩展开关 + --assets 必须出现在 convert 的 help 里。"""
+    res = runner.invoke(app, ["convert", "--help"])
+    assert res.exit_code == 0, res.output
+    for flag in ("--callouts", "--no-callouts", "--mermaid", "--math", "--assets"):
+        assert flag in res.output, flag
 
 
 def test_version():
@@ -29,6 +51,9 @@ def test_plugins_lists_extensions():
     res = runner.invoke(app, ["plugins"])
     assert res.exit_code == 0
     assert "table" in res.output
+    # 自研扩展也要列出来
+    for name in ("callouts", "mermaid", "math"):
+        assert name in res.output, name
 
 
 def test_stdin_to_stdout():
