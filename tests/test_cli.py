@@ -119,3 +119,27 @@ def test_hard_wrap_flag():
     res = runner.invoke(app, ["convert", "-", "--hard-wrap"], input="a\nb")
     assert res.exit_code == 0
     assert "<br" in res.output
+
+
+def test_style_sheets_inlines_files(tmp_path):
+    from typer.testing import CliRunner
+    runner = CliRunner()
+    a = tmp_path / "a.css"
+    b = tmp_path / "b.css"
+    a.write_text("body{color:red}", encoding="utf-8")
+    b.write_text("body{color:blue}", encoding="utf-8")
+    r = runner.invoke(
+        app, ["convert", "--full", "--style-sheets", str(a), "--style-sheets", str(b), "-"], input="x")
+    )
+    assert r.exit_code == 0, r.output
+    i, j = r.output.index("color:red"), r.output.index("color:blue")
+    assert i < j  # 按传入顺序
+    assert r.output.count("<style>") >= 2
+
+
+def test_style_sheets_missing_file_fails():
+    from typer.testing import CliRunner
+    runner = CliRunner()
+    r = runner.invoke(app, ["convert", "--full", "--style-sheets", "nope.css", "-"], input="x"))
+    assert r.exit_code != 0
+    assert "nope.css" in r.output

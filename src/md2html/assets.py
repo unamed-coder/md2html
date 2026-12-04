@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 KATEX_VERSION = "0.16.9"
@@ -25,6 +26,14 @@ SCOPE_CLASS = "md2html"
 
 #: Obsidian Callout 的样式表。与 plugins/callout.py 同目录，随包分发。
 CALLOUT_CSS_PATH = Path(__file__).resolve().parent / "plugins" / "callout.css"
+
+#: 独立样式表目录。与 plugins/ 分开：这里放的是整套文档主题，
+#: 用户也可以把自己的 .css 丢进来按名字引用。
+THEMES_DIR = Path(__file__).resolve().parent / "styles"
+
+#: 随包分发的内置主题。名字即文件名（不含 .css），
+#: --style obsidian 就会内联 styles/obsidian.css。
+BUILTIN_THEMES: frozenset[str] = frozenset({"obsidian"})
 
 _CDN = "https://unpkg.com"
 
@@ -123,17 +132,91 @@ def callout_style() -> str:
     return f"<style>\n{css}\n</style>\n"
 
 
-def build_head(math: bool, mermaid: bool, callouts: bool = True) -> str:
+def _inline_sheet(path: Path) -> str:
+    """把一个本地 CSS 文件读成 <style> 标签；读不到就报错退出，不静默降级。
+
+    用户显式点名的样式表是硬需求：拼错路径却被换成 <link> 会让产物双击
+    打开时样式静默消失，比直接报错难排查得多。
+    """
+    import typer
+
+    try:
+        css = path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        typer.echo(f"error: 样式表读不了 {path}: {exc.strerror}", err=True)
+        raise typer.Exit(code=2) from None
+    return f"<style>\n{css}\n</style>\n"
+
+
+def _read_sheets(sheets: tuple[str, ...]) -> str:
+    """``--style-sheets`` 的取值：本地 CSS 文件路径，可多个，按序内联。"""
+    if not sheets:
+        return ""
+    return "\n".join(_inline_sheet(Path(s).expanduser()) for s in sheets)
+
+
+def _read_user_styles(styles: tuple[str, ...]) -> str:
+    """把 ``--style`` 给出的样式表渲染成 <head> 片段。
+
+    三类取值：
+      * 内置主题名（当前仅 ``obsidian``）——读随包分发的 CSS 并内联
+      * URL（http:// / https:// / //）——输出 <link>
+      * 本地路径——读文件内联；读不到就退回 <link>，让浏览器去解析
+
+    内联优先，因为产物常被当作单文件双击打开，外链会随文件移动而失效。
+    """
+    if not styles:
+        return ""
+    parts: list[str] = []
+    for spec in styles:
+        name = spec.strip()
+        if not name:
+            continue
+        key = name.lower()
+        if key in BUILTIN_THEMES:
+            path = THEMES_DIR / f"{key}.css"
+            if not path.exists():
+                continue
+            parts.append(
+                f"<style>{path.read_text(encoding='utf-8').strip()}</style>\n"
+            )
+            continue
+        if re.match(r"^(?:https?:)?//", name):
+            parts.append(f'<link rel="stylesheet" href="{name}">\n')
+            continue
+        path = Path(name).expanduser()
+        if path.is_file():
+            css = path.read_text(encoding="utf-8").strip()
+            parts.append(f"<style>\n{css}\n</style>\n")
+        else:
+            # 不存在的本地路径也照原样输出 <link>：相对路径在最终
+            # 产物旁边有同名文件时仍能生效，且便于排查。
+            parts.append(f'<link rel="stylesheet" href="{name}">\n')
+    return "\n".join(parts)
+
+
+def build_head(
+    math: bool,
+    mermaid: bool,
+    callouts: bool = True,
+    styles: tuple[str, ...] = (),
+    sheets: tuple[str, ...] = (),
+) -> str:
     """拼出要插进 <head> 的资源标签；全关时返回空串。
 
     ``callouts`` 只控制是否内联 Callout 的 CSS —— Callout 无需前端 JS，
     折叠靠原生 <details>，所以 tail 里没有它的脚本。
+
+    ``styles`` 是 ``--style`` 传进来的附加样式表，排在内置 Callout 样式
+    **之后**，因此可以直接覆盖它的变量与规则。
     """
     parts: list[str] = []
     if callouts:
         parts.append(callout_style())
     if math:
         parts.append(katex_head())
+    parts.append(_read_user_styles(styles))
+    parts.append(_read_sheets(sheets))
     return "".join(parts)
 
 

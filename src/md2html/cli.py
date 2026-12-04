@@ -83,6 +83,26 @@ AssetsOpt = Annotated[
         "把片段嵌进自有页面时关掉，避免重复加载。",
     ),
 ]
+SheetsOpt = Annotated[
+    list[Path] | None,
+    typer.Option(
+        "--style-sheets",
+        help="外部样式表文件路径，可重复传入；文件内容内联进 <head>，"
+        "按给定顺序排在内置样式之后。只在 --full 下生效。",
+        exists=True,
+        dir_okay=False,
+        readable=True,
+        path_type=Path,
+    ),
+]
+StyleOpt = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--style",
+        help="附加样式表路径或 URL，可重复传入；按给定顺序在内置样式之后注入。"
+        "只在 --full 下生效。内置主题可用名字：obsidian。",
+    ),
+]
 
 
 @app.command("convert")
@@ -98,6 +118,8 @@ def convert_cmd(
     mermaid: MermaidOpt = True,
     math: MathOpt = True,
     assets: AssetsOpt = True,
+    style: StyleOpt = None,
+    style_sheets: SheetsOpt = None,
 ) -> None:
     """把 Markdown 文件（或 stdin）转成 HTML。"""
     text = _read_input(input)
@@ -111,6 +133,8 @@ def convert_cmd(
         mermaid=mermaid,
         math=math,
         assets=assets,
+        styles=style or [],
+        sheets=tuple(str(p) for p in (style_sheets or [])),
     )
     html = convert(text, options)
 

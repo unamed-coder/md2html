@@ -54,6 +54,12 @@ class RenderOptions:
     #: 是否在输出里注入 KaTeX/Mermaid 的 CDN 资源与引导脚本。
     #: 默认注入，保证产物双击可看；嵌进自有页面时关掉
     assets: bool = True
+    #: 附加样式表：文件路径（内联进 <head>）或 URL（<link>），
+    #: 也接受内置主题名（当前有 "obsidian"）。按给定顺序在内置样式之后注入。
+    styles: tuple[str, ...] = ()
+    #: 外部样式表文件路径，内容内联进 <head>，按给定顺序在所有内置样式之后。
+    #: 与 styles 的区别：只认本地文件、只内联，不会把名字当内置主题或 URL。
+    sheets: tuple[str, ...] = ()
 
     @property
     def plugins(self) -> tuple[str, ...]:
@@ -125,7 +131,15 @@ def wrap_document(body: str, title: str, options: RenderOptions | None = None) -
     """
     opts = options
     head_extra = (
-        build_head(math=opts.math, mermaid=opts.mermaid, callouts=opts.callouts) if opts else ""
+        build_head(
+            math=opts.math,
+            mermaid=opts.mermaid,
+            callouts=opts.callouts,
+            styles=opts.styles if opts else (),
+            sheets=opts.sheets if opts else (),
+        )
+        if opts
+        else ""
     )
     tail = build_tail(math=opts.math, mermaid=opts.mermaid) if opts else ""
     return (
