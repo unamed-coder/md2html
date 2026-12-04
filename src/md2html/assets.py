@@ -29,48 +29,44 @@ CALLOUT_CSS_PATH = Path(__file__).resolve().parent / "plugins" / "callout.css"
 _CDN = "https://unpkg.com"
 
 KATEX_CSS = f"{_CDN}/katex@{KATEX_VERSION}/dist/katex.min.css"
-#: auto-render 只是扩展，它内部要调 katex.render()，本体必须先加载。
-#: 漏掉这一行时 auto-render 静默失败，页面上的 $ 原样留着，没有任何报错。
+#: 只要 katex.min.js 本体。auto-render 扩展（contrib/auto-render.min.js）已移除：
+#: 它的工作方式是「在元素文本里扫描 $...$ / $$...$$ 定界符」，而 math.py 产出的
+#: <span class="math"> 里 $ 早已被剥掉，扫描必然零命中——公式一个都不渲染，
+#: 且 throwOnError 之下连报错都没有。详见 katex_bootstrap() 的注释。
 KATEX_JS = f"{_CDN}/katex@{KATEX_VERSION}/dist/katex.min.js"
-KATEX_AUTO_RENDER = f"{_CDN}/katex@{KATEX_VERSION}/dist/contrib/auto-render.min.js"
 MERMAID_ESM = f"{_CDN}/mermaid@{MERMAID_VERSION}/dist/mermaid.esm.min.mjs"
-
-#: 分段定界符：与 math.py 产出的 class 对应。display 优先，避免 $$ 被 $ 抢先。
-#: 注意这不是 f-string，花括号写单个即可——写成 {{ 会原样进产物，
-#: 导致整段 JS 语法错误、公式一个都不渲染。
-_MATH_DELIMITERS = (
-    '[{"left": "$$", "right": "$$", "display": true}, '
-    '{"left": "$", "right": "$", "display": false}]'
-)
 
 
 def katex_head() -> str:
-    """KaTeX 的样式表 + 本体 + auto-render 扩展。
-
-    顺序不能变：CSS → katex.min.js → auto-render.min.js。
-    """
+    """KaTeX 的样式表 + 本体。顺序不能变：CSS 先于脚本。"""
     return (
         f'<link rel="stylesheet" href="{KATEX_CSS}">\n'
         f'<script src="{KATEX_JS}" defer></script>\n'
-        f'<script src="{KATEX_AUTO_RENDER}" defer></script>\n'
     )
 
 
 def katex_bootstrap() -> str:
     """页面末尾执行：把 .math 节点交给 KaTeX 排版。
 
-    不依赖 auto-render 的文本扫描——我们已经有精确的 class 标记，
-    直接对节点操作更稳，也不会误伤文档里的普通美元符号。
+    必须用底层 ``katex.render()`` 直接对节点操作，不能用 auto-render 的
+    ``renderMathInElement()``。后者是**文本扫描器**：它在给定元素的文本节点里
+    找 ``$...$`` / ``$$...$$`` 定界符再替换。而 math.py 已经把定界符剥掉，
+    节点文本是裸的 ``e^{i\\pi}+1=0``，扫描必然零命中、静默什么都不做——
+    页面留下裸公式，没有任何报错。这个 bug 所有静态断言都测不出来
+    （HTML 结构、CSS、脚本顺序全都正确），只有真在 DOM 里跑一遍才暴露。
+
+    直接对节点渲染还顺带保住两件事：金额（$5）在服务端就已被判为纯文本、
+    根本不会生成 .math 节点，所以这里不存在误伤风险；同时少一个 CDN 请求。
     """
     return (
         "<script>\n"
         "document.addEventListener('DOMContentLoaded',function(){"
-        "if(typeof renderMathInElement!=='function'){"
+        "if(typeof window.katex==='undefined'||typeof window.katex.render!=='function'){"
         "console.warn('[md2html] KaTeX 未加载，公式保持原文（检查 CDN 是否可达）');"
         "return;}"
         "document.querySelectorAll('.math').forEach(function(el){"
-        "try{renderMathInElement(el,{delimiters:" + _MATH_DELIMITERS + ","
-        "throwOnError:false});}"
+        "try{window.katex.render(el.textContent,el,{"
+        "displayMode:el.tagName==='DIV',throwOnError:false});}"
         "catch(e){console.warn('[md2html] 公式渲染失败:',e&&e.message);}"
         "});"
         "});\n"

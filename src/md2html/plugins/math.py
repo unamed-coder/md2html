@@ -1,8 +1,13 @@
 """KaTeX 数学公式插件：行内 $...$ 与块级 $$...$$。
 
 服务端只负责把源码放进 <span class="math"> / <div class="math"> 并转义，
-实际排版交给前端 KaTeX auto-render。理由同 mermaid：服务端渲染需要
-Node，超出本 CLI 定位。
+实际排版由前端 assets.katex_bootstrap() 用 katex.render() 逐个节点完成。
+理由同 mermaid：服务端渲染需要 Node，超出本 CLI 定位。
+
+注意：节点文本里**不含** $ 定界符（这里已剥掉），所以前端必须用
+katex.render() 直接渲染节点，不能交给 auto-render 的文本扫描——
+那会在文本里找 $ 而零命中，导致公式静默不渲染。改这边的输出结构时
+要同步看 assets.katex_bootstrap()。
 
 避坑（都是 mistune 的硬约束）：
 - pattern 必须是 str，不能 re.compile（会被拼进一个大正则）

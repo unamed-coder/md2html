@@ -8,13 +8,13 @@
 from __future__ import annotations
 
 import json
+import pathlib
 import re
 import tempfile
 
 import pytest
 
 from md2html.assets import (
-    KATEX_AUTO_RENDER,
     KATEX_CSS,
     MERMAID_ESM,
     build_head,
@@ -269,21 +269,105 @@ def test_katex_bootstrap_is_valid_js():
         )
         assert proc.returncode == 0, f"第 {i} 段内联 JS 语法错误: {proc.stderr}"
 
-    #  regression：定界符曾被写成 f-string 残留的 "{{left: ...}}"，
-    # 那段是非法对象字面量。node --check 抓不到（它在字符串里），所以这里额外看一眼。
-    assert '"left": "$"' in html
-    assert "{left:" not in html
+
+#: 真实运行引导脚本，断言公式确实变成了 .katex 节点。
+#: 静态断言（结构/CSS/脚本顺序/node --check）对下面这个 bug 全部无能为力：
+#: 引导脚本曾用 renderMathInElement() 去扫描 .math 节点的文本找 $ 定界符，
+#: 而服务端早已把 $ 剥掉，扫描零命中、静默不渲染，HTML 结构却完全正确。
+#: 只有真在 DOM 里跑一遍才暴露。需要 node + jsdom + 本地 katex.min.js。
+_KATEX_RUNTIME_JS = """
+const fs = require('fs');
+const {JSDOM} = require('jsdom');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const katexJs = fs.readFileSync(process.argv[3], 'utf8');
+const html = '<!DOCTYPE html><body><div class="md2html">'
+  + '<p>行内 $x$ 与金额 $5 和 $10</p>'
+  + '<span class="math">e^{i\\pi}+1=0</span>'
+  + '<div class="math">\\int_0^1 x^2\\,dx</div>'
+  + '</div></body>';
+const dom = new JSDOM(html, {runScripts: 'outside-only', pretendToBeVisual: true});
+const w = dom.window;
+w.eval(katexJs);
+const warns = [];
+w.console.warn = (...a) => warns.push(a.join(' '));
+w.eval(src);
+w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
+const out = {
+  katex: w.document.querySelectorAll('.katex').length,
+  mathNodes: w.document.querySelectorAll('.math').length,
+  warns: warns,
+  amountKept: /[$]5 和 [$]10/.test(w.document.querySelector('.md2html').innerHTML),
+};
+console.log('RESULT ' + JSON.stringify(out));
+"""
 
 
-def test_katex_loads_core_before_auto_render():
-    """auto-render 内部要调 katex.render()，本体必须在它之前引入。
+def test_katex_renders_in_real_dom(tmp_path):
+    """回归：公式必须真的被渲染成 .katex，而不只是结构看着对。"""
+    import json
+    import shutil
+    import subprocess
 
-    漏掉 katex.min.js 时 auto-render 静默失败，$ 原样留在页面上且无任何报错。
-    """
-    from md2html.assets import KATEX_AUTO_RENDER, KATEX_JS
+    if not shutil.which("node"):
+        pytest.skip("需要 node")
+    katex_js = pathlib.Path("/tmp/katex.min.js")
+    if not katex_js.exists():
+        pytest.skip("需要本地 katex.min.js 才能做真实渲染验证")
 
-    head = build_head(math=True, mermaid=False)
-    assert head.index(KATEX_JS) < head.index(KATEX_AUTO_RENDER)
+    tail = build_tail(math=True, mermaid=False)
+    boot = re.search(r"<script>(.*?)</script>", tail, re.S)
+    if not boot:
+        pytest.skip("没有找到引导脚本")
+
+    runner = tmp_path / "run.js"
+    runner.write_text(_KATEX_RUNTIME_JS, encoding="utf-8")
+    proc = subprocess.run(
+        ["node", str(runner), "/dev/stdin", str(katex_js)],
+        input=boot.group(1), text=True, capture_output=True,
+    )
+    assert proc.returncode == 0, f"jsdom 运行失败: {proc.stderr}"
+
+    line = next((l for l in proc.stdout.splitlines() if l.startswith("RESULT ")), None)
+    assert line, f"没有拿到结果: {proc.stdout} {proc.stderr}"
+    out = json.loads(line[len("RESULT "):])
+
+    assert out["katex"] == 2, (
+        f"两个 .math 节点都应被渲染成 .katex，实际 {out['katex']} 个。"
+        f"warns={out['warns']}"
+    )
+    assert out["warns"] == [], f"引导脚本不应报警: {out['warns']}"
+    assert out["amountKept"], "金额 $5 和 $10 必须原样保留"
+
+
+def test_katex_bootstrap_survives_missing_katex(tmp_path):
+    """CDN 不通时不能抛异常把整页脚本带崩，要留下可诊断的 warn。"""
+    import json
+    import shutil
+    import subprocess
+
+    if not shutil.which("node"):
+        pytest.skip("需要 node")
+    katex_js = pathlib.Path("/tmp/katex.min.js")
+    if not katex_js.exists():
+        pytest.skip("需要本地 katex.min.js")
+
+    tail = build_tail(math=True, mermaid=False)
+    boot = re.search(r"<script>(.*?)</script>", tail, re.S).group(1)
+    runner = tmp_path / "run.js"
+    runner.write_text(_KATEX_RUNTIME_JS, encoding="utf-8")
+    # 传一个空文件冒充 katex.min.js == CDN 完全不可达
+    empty = tmp_path / "empty.js"
+    empty.write_text("/* CDN 不可达 */\n", encoding="utf-8")
+    proc = subprocess.run(
+        ["node", str(runner), "/dev/stdin", str(empty)],
+        input=boot, text=True, capture_output=True,
+    )
+    assert proc.returncode == 0, f"脚本不应抛崩: {proc.stderr}"
+    out = json.loads(
+        next(l for l in proc.stdout.splitlines() if l.startswith("RESULT "))[7:]
+    )
+    assert out["katex"] == 0
+    assert out["warns"], "CDN 不通时应留下 warn 便于诊断"
 
 
 def test_callout_has_color_in_browser():
