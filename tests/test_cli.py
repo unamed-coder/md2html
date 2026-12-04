@@ -129,7 +129,8 @@ def test_style_sheets_inlines_files(tmp_path):
     a.write_text("body{color:red}", encoding="utf-8")
     b.write_text("body{color:blue}", encoding="utf-8")
     r = runner.invoke(
-        app, ["convert", "--full", "--style-sheets", str(a), "--style-sheets", str(b), "-"], input="x")
+        app, ["convert", "--full", "--style-sheets", str(a), "--style-sheets", str(b), "-"],
+        input="x",
     )
     assert r.exit_code == 0, r.output
     i, j = r.output.index("color:red"), r.output.index("color:blue")
@@ -140,6 +141,6 @@ def test_style_sheets_inlines_files(tmp_path):
 def test_style_sheets_missing_file_fails():
     from typer.testing import CliRunner
     runner = CliRunner()
-    r = runner.invoke(app, ["convert", "--full", "--style-sheets", "nope.css", "-"], input="x"))
+    r = runner.invoke(app, ["convert", "--full", "--style-sheets", "nope.css", "sample.md"])
     assert r.exit_code != 0
     assert "nope.css" in r.output
