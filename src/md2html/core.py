@@ -14,9 +14,12 @@ from typing import Callable, Iterable
 import mistune
 
 from .assets import SCOPE_CLASS, build_head, build_tail
+from .logging import get_logger
 from .plugins.callout import callout
 from .plugins.math import math
 from .plugins.mermaid import mermaid
+
+log = get_logger("core")
 
 #: mistune 内置、可按名字启用的 GFM 风格扩展
 DEFAULT_PLUGINS: tuple[str, ...] = (
@@ -73,6 +76,10 @@ def create_converter(options: RenderOptions):
     """
     plugin_specs: list = list(options.plugins)
     plugin_specs.extend(EXTENSIONS[name] for name in options.extensions)
+    log.debug(
+        "构造转换器: plugins=%s extensions=%s escape=%s hard_wrap=%s",
+        options.plugins, options.extensions, options.escape, options.hard_wrap,
+    )
     return mistune.create_markdown(
         escape=options.escape,
         hard_wrap=options.hard_wrap,
@@ -85,8 +92,12 @@ def convert(text: str, options: RenderOptions | None = None) -> str:
     opts = options or RenderOptions()
     converter = create_converter(opts)
     body = converter(text)
+    log.debug("正文转换完成: %d 字符 -> %d 字符 HTML", len(text), len(body))
     if opts.full_document:
+        log.debug("包装为完整文档: title=%r 附加样式=%d 外部样式表=%d",
+                  opts.title, len(opts.styles), len(opts.sheets))
         return wrap_document(body, opts.title, options=opts)
+    log.debug("输出片段模式（同样注入前端资源）")
     return _inject_fragment(body, opts)
 
 

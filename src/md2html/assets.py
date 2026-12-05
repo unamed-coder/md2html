@@ -17,6 +17,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from .logging import get_logger
+
+log = get_logger("assets")
+
 KATEX_VERSION = "0.16.9"
 MERMAID_VERSION = "11"
 
@@ -143,8 +147,10 @@ def _inline_sheet(path: Path) -> str:
     try:
         css = path.read_text(encoding="utf-8").strip()
     except OSError as exc:
+        log.error("样式表读取失败 %s: %s", path, exc.strerror)
         typer.echo(f"error: 样式表读不了 {path}: {exc.strerror}", err=True)
         raise typer.Exit(code=2) from None
+    log.debug("内联样式表: %s（%d 字符）", path, len(css))
     return f"<style>\n{css}\n</style>\n"
 
 
@@ -176,10 +182,12 @@ def _read_user_styles(styles: tuple[str, ...]) -> str:
         if key in BUILTIN_THEMES:
             path = THEMES_DIR / f"{key}.css"
             if not path.exists():
+                log.warning("内置主题 %r 找不到对应文件 %s，已跳过", key, path)
                 continue
             parts.append(
                 f"<style>{path.read_text(encoding='utf-8').strip()}</style>\n"
             )
+            log.debug("内联内置主题: %s", path)
             continue
         if re.match(r"^(?:https?:)?//", name):
             parts.append(f'<link rel="stylesheet" href="{name}">\n')
@@ -191,6 +199,7 @@ def _read_user_styles(styles: tuple[str, ...]) -> str:
         else:
             # 不存在的本地路径也照原样输出 <link>：相对路径在最终
             # 产物旁边有同名文件时仍能生效，且便于排查。
+            log.warning("--style 指向的本地文件不存在，回退为 <link>: %s", name)
             parts.append(f'<link rel="stylesheet" href="{name}">\n')
     return "\n".join(parts)
 
