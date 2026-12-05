@@ -4,6 +4,9 @@
 ``<pre class="mermaid">``），排版画图一律交给浏览器加载 CDN 脚本完成。
 所以这一层唯一职责是「往页面里加几行 link/script」，不下载也不内嵌库文件。
 
+诊断信息（样式表缺失、退回 <link> 之类）一律走 logging，不写 stdout——
+stdout 是产物通道。
+
 片段模式默认也注入（用户已确认）：``md2html x.md > out.html`` 双击即能
 看到渲染结果。若把片段嵌进已有 KaTeX/Mermaid 的页面，用 --no-assets 关掉，
 避免重复加载与 CSP 冲突。
@@ -16,6 +19,10 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+
+from .logging import get_logger
+
+log = get_logger(__name__)
 
 KATEX_VERSION = "0.16.9"
 MERMAID_VERSION = "11"
@@ -138,13 +145,12 @@ def _inline_sheet(path: Path) -> str:
     用户显式点名的样式表是硬需求：拼错路径却被换成 <link> 会让产物双击
     打开时样式静默消失，比直接报错难排查得多。
     """
-    import typer
-
     try:
         css = path.read_text(encoding="utf-8").strip()
     except OSError as exc:
-        typer.echo(f"error: 样式表读不了 {path}: {exc.strerror}", err=True)
-        raise typer.Exit(code=2) from None
+        # 用户显式点名的样式表是硬需求：读不了就直接失败，不悄悄降级
+        log.error("样式表读不了 %s: %s", path, exc.strerror)
+        raise SystemExit(2) from None
     return f"<style>\n{css}\n</style>\n"
 
 
@@ -191,6 +197,11 @@ def _read_user_styles(styles: tuple[str, ...]) -> str:
         else:
             # 不存在的本地路径也照原样输出 <link>：相对路径在最终
             # 产物旁边有同名文件时仍能生效，且便于排查。
+            log.warning(
+                "--style %s 不是内置主题，本地也找不到该文件，"
+                "已按 <link> 原样输出，请确认产物旁存在此文件",
+                name,
+            )
             parts.append(f'<link rel="stylesheet" href="{name}">\n')
     return "\n".join(parts)
 

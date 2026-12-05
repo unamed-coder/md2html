@@ -1,8 +1,12 @@
-"""命令行入口：md2html convert。"""
+"""命令行入口：md2html convert。
+
+输出约定：产物走 stdout（可重定向、可管道），日志一律走 stderr。
+"""
 
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 from typing import Annotated
 
@@ -10,6 +14,9 @@ import typer
 
 from ._version import __version__
 from .core import DEFAULT_PLUGINS, EXTENSIONS, RenderOptions, convert
+from .logging import get_logger, setup_logging
+
+log = get_logger(__name__)
 
 app = typer.Typer(
     name="md2html",
@@ -104,6 +111,25 @@ StyleOpt = Annotated[
     ),
 ]
 
+# --- 日志开关 ------------------------------------------------------------
+VerboseOpt = Annotated[
+    bool,
+    typer.Option("--verbose", "-v", help="输出 DEBUG 级诊断：启用了哪些扩展、注入了哪些资源。"),
+]
+QuietOpt = Annotated[
+    bool,
+    typer.Option("--quiet", "-q", help="只保留错误与告警。不压制 error 行，退出码不变。"),
+]
+LogFileOpt = Annotated[
+    Path | None,
+    typer.Option(
+        "--log-file",
+        help="把日志同时追加写入该文件（固定 DEBUG 级并带时间戳），便于事后排查。",
+        dir_okay=False,
+        path_type=Path,
+    ),
+]
+
 
 @app.command("convert")
 def convert_cmd(
@@ -120,8 +146,14 @@ def convert_cmd(
     assets: AssetsOpt = True,
     style: StyleOpt = None,
     style_sheets: SheetsOpt = None,
+    verbose: VerboseOpt = False,
+    quiet: QuietOpt = False,
+    log_file: LogFileOpt = None,
 ) -> None:
     """把 Markdown 文件（或 stdin）转成 HTML。"""
+    setup_logging(verbose=verbose, quiet=quiet, log_file=log_file)
+    log.debug("md2html %s，verbose=%s quiet=%s", __version__, verbose, quiet)
+
     text = _read_input(input)
     options = RenderOptions(
         escape=escape_html,
@@ -136,19 +168,35 @@ def convert_cmd(
         styles=style or [],
         sheets=tuple(str(p) for p in (style_sheets or [])),
     )
+
+    started = time.perf_counter()
     html = convert(text, options)
+    elapsed = (time.perf_counter() - started) * 1000
 
     if output is None:
         typer.echo(html, nl=False)
+        log.progress("转换完成：%d 字符，%.1f ms，已写到 stdout", len(html), elapsed)
         return
 
-    output.write_text(html, encoding="utf-8")
-    typer.echo(f"written: {output} ({len(html.encode('utf-8'))} bytes")
+    _write_output(output, html)
+    log.progress(
+        "written: %s（%d 字节，%d 字符，%.1f ms）",
+        output,
+        len(html.encode("utf-8")),
+        len(html),
+        elapsed,
+    )
 
 
 @app.command("plugins")
-def plugins_cmd() -> None:
+def plugins_cmd(
+    verbose: VerboseOpt = False,
+    quiet: QuietOpt = False,
+    log_file: LogFileOpt = None,
+) -> None:
     """列出可用的扩展语法：内置 GFM 插件与本工具自研扩展。"""
+    setup_logging(verbose=verbose, quiet=quiet, log_file=log_file)
+    log.debug("列出插件清单")
     typer.echo("[builtin]")
     for name in DEFAULT_PLUGINS:
         typer.echo(f"  {name}")
@@ -157,17 +205,36 @@ def plugins_cmd() -> None:
         typer.echo(f"  {name}  ({func.__module__})")
 
 
+def _write_output(output: Path, html: str) -> None:
+    """写产物文件。失败记一条 error 并以退出码 2 结束。"""
+    try:
+        output.write_text(html, encoding="utf-8")
+    except OSError as exc:
+        log.error("写不进 %s: %s", output, exc.strerror)
+        raise typer.Exit(code=2) from None
+
+
 def _read_input(source: str) -> str:
     if source == "-":
+        log.info("从 stdin 读取")
         return sys.stdin.read()
     path = Path(source)
     if not path.exists():
-        typer.echo(f"error: 找不到输入文件 {path}", err=True)
+        log.error("找不到输入文件 %s", path)
         raise typer.Exit(code=2)
     if not path.is_file():
-        typer.echo(f"error: {path} 不是普通文件", err=True)
+        log.error("%s 不是普通文件", path)
         raise typer.Exit(code=2)
-    return path.read_text(encoding="utf-8")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        log.error("读不了 %s: %s", path, exc.strerror)
+        raise typer.Exit(code=2) from None
+    except UnicodeDecodeError:
+        log.error("%s 不是 UTF-8 文本，无法解码", path)
+        raise typer.Exit(code=2) from None
+    log.info("读取 %s（%d 字符）", path, len(text))
+    return text
 
 
 if __name__ == "__main__":  # pragma: no cover

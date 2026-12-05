@@ -1,20 +1,24 @@
 """Markdown -> HTML 转换核心。
 
 这一层只依赖 mistune，不认识 CLI，也不做 IO，方便单独测试。
+诊断通过 logging 交出（见 logging.py），不直接写终端。
 """
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import Callable, Iterable
 
 import mistune
 
 from .assets import SCOPE_CLASS, build_head, build_tail
+from .logging import get_logger
 from .plugins.callout import callout
 from .plugins.math import math
 from .plugins.mermaid import mermaid
 
+log = get_logger(__name__)
 #: mistune 内置、可按名字启用的 GFM 风格扩展
 DEFAULT_PLUGINS: tuple[str, ...] = (
     "table",
@@ -96,13 +100,49 @@ def create_converter(options: RenderOptions):
 def convert(text: str, options: RenderOptions | None = None) -> str:
     """把 Markdown 文本转成 HTML 字符串。"""
     opts = options or RenderOptions()
+    _log_setup(opts)
+
+    started = time.perf_counter()
     converter = create_converter(opts)
     body = converter(text)
+    log.debug("解析完成：正文 %d 字符，%.1f ms", len(body), _ms(started))
+
     if opts.full_document:
-        return wrap_document(body, opts.title, options=opts)
+        out = wrap_document(body, opts.title, options=opts)
+        log.debug("包装为完整文档（title=%r）", opts.title)
+        return out
     if opts.assets:
-        return _inject_fragment(body, opts)
+        out = _inject_fragment(body, opts)
+        log.debug("片段模式已注入前端资源")
+        return out
     return body
+
+
+def _log_setup(opts: RenderOptions) -> None:
+    """把本次转换的配置摊开成 DEBUG 行。
+
+    这几条只在 --verbose 或 --log-file 里出现，默认静默——正是排查
+    「为什么没渲染/为什么结构不对」时最先要问的信息。
+    """
+    log.debug(
+        "扩展：内置=%s 自研=%s",
+        ",".join(opts.plugins) or "(无)",
+        ",".join(opts.extensions) or "(无)",
+    )
+    log.debug(
+        "选项：escape=%s hard_wrap=%s full=%s assets=%s styles=%d sheets=%d",
+        opts.escape,
+        opts.hard_wrap,
+        opts.full_document,
+        opts.assets,
+        len(opts.styles),
+        len(opts.sheets),
+    )
+
+
+def _ms(started: float) -> float:
+    """距 started 的毫秒数，保留一位小数用于日志。"""
+    return (time.perf_counter() - started) * 1000
 
 
 def _inject_fragment(body: str, options: RenderOptions) -> str:
