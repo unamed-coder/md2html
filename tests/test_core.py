@@ -28,12 +28,6 @@ def test_table_plugin_enabled_by_default():
     assert 'text-align:right' in html
 
 
-def test_no_gfm_disables_table():
-    src = "| a | b |\n| - | - |\n| 1 | 2 |\n"
-    html = convert(src, RenderOptions(gfm=False))
-    assert "<table>" not in html
-
-
 def test_task_list_renders_checkbox():
     html = convert("- [x] done\n- [ ] todo\n")
     assert html.count('type="checkbox"') == 2
@@ -88,9 +82,9 @@ def test_title_is_escaped():
 
 
 def test_empty_input_is_safe():
-    """空输入不炸；关掉资源注入时正文确实为空。"""
+    """空输入不炸。"""
     assert isinstance(convert(""), str)
-    assert convert("", RenderOptions(assets=False)).strip() == ""
+    assert isinstance(convert(""), str)
 
 
 def test_unclosed_fence_does_not_raise():

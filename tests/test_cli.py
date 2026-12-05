@@ -33,12 +33,22 @@ def test_help_smoke():
     assert "plugins" in res.output
 
 
-def test_convert_help_lists_new_flags():
-    """三个扩展开关 + --assets 必须出现在 convert 的 help 里。"""
+def test_convert_help_no_longer_lists_removed_flags():
+    """被裁剪的开关不得残留在 help 里，否则用户会照着失效文档传参。"""
     res = runner.invoke(app, ["convert", "--help"])
     assert res.exit_code == 0, res.output
-    for flag in ("--callouts", "--no-callouts", "--mermaid", "--math", "--assets"):
-        assert flag in res.output, flag
+    for flag in ("--no-gfm", "--callouts", "--no-callouts",
+                 "--mermaid", "--no-mermaid", "--math", "--no-math",
+                 "--assets", "--no-assets"):
+        assert flag not in res.output, flag
+
+
+def test_removed_flags_are_rejected():
+    """传已删除的开关必须报错退出，而不是被静默忽略。"""
+    for flag in ("--no-gfm", "--no-callouts", "--no-math", "--no-mermaid", "--no-assets"):
+        res = runner.invoke(app, ["convert", str(SAMPLE), flag])
+        assert res.exit_code != 0, f"{flag} 竟被接受"
+        assert "No such option" in res.output or "no such option" in res.output.lower()
 
 
 def test_version():
@@ -79,12 +89,6 @@ def test_full_flag_wraps_document():
 def test_fragment_is_default():
     res = runner.invoke(app, ["convert", str(SAMPLE)])
     assert "<!DOCTYPE html>" not in res.output
-
-
-def test_no_gfm_drops_table():
-    res = runner.invoke(app, ["convert", str(SAMPLE), "--no-gfm"])
-    assert res.exit_code == 0, res.output
-    assert "<table>" not in res.output
 
 
 def test_output_file_roundtrip(tmp_path: Path):

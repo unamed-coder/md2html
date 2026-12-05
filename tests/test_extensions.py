@@ -17,9 +17,16 @@ import pytest
 from md2html.assets import (
     KATEX_CSS,
     MERMAID_ESM,
-    build_head,
     build_tail,
 )
+
+
+def _strip_injected(html: str) -> str:
+    """去掉总是被注入的 <style> / <script>，只留正文结构，供结构断言使用。"""
+    import re as _re
+    html = _re.sub(r"<style\b.*?</style>", "", html, flags=_re.S)
+    html = _re.sub(r"<script\b.*?</script>", "", html, flags=_re.S)
+    return html
 from md2html.core import EXTENSIONS, RenderOptions, convert
 
 CALLOUT = "> [!warning] 小心\n> 正文内容\n"
@@ -47,7 +54,7 @@ def test_callout_renders_structure():
 
 def test_callout_matches_obsidian_dom():
     """DOM 层级必须与 Obsidian 导出一致：title > (icon, title-inner)，content 平级。"""
-    html = convert(CALLOUT, RenderOptions(assets=False))
+    html = convert(CALLOUT)
     assert 'class="callout-title"' in html
     assert 'class="callout-icon"' in html
     assert 'class="callout-title-inner"' in html
@@ -81,11 +88,6 @@ def test_callout_type_alias_shares_palette():
     assert "--callout-question" in convert("> [!help] x\n> y\n")
 
 
-def test_callout_disabled_falls_back_to_blockquote():
-    html = convert(CALLOUT, RenderOptions(callouts=False))
-    assert 'class="callout"' not in html
-    assert "<blockquote>" in html
-
 
 def test_callout_fold_uses_details():
     html = convert("> [!faq]- 折叠\n> 内容\n")
@@ -97,26 +99,27 @@ def test_callout_fold_uses_details():
 
 def test_callout_fold_default_state():
     """'-' 折叠（无 open）、'+' 展开（有 open）、无符号不可折叠。"""
-    folded = convert("> [!faq]- a\n> b\n", RenderOptions(assets=False))
-    unfolded = convert("> [!faq]+ a\n> b\n", RenderOptions(assets=False))
-    plain = convert("> [!faq] a\n> b\n", RenderOptions(assets=False))
+    folded = convert("> [!faq]- a\n> b\n")
+    unfolded = convert("> [!faq]+ a\n> b\n")
+    plain = convert("> [!faq] a\n> b\n")
     assert 'data-callout-fold="-"' in folded and "<details" in folded
     assert "<details" in unfolded and " open>" in unfolded
     assert 'data-callout-fold="+"' in unfolded
     assert 'data-callout-fold=""' in plain
-    assert "<details" not in plain
+    # 只查正文：注入的 Callout CSS 注释里也含 "<details>" 字样，需先剥掉
+    assert "<details" not in _strip_injected(plain)
 
 
 def test_callout_non_fold_has_no_placeholder_paragraph():
     """普通 callout 不该有多余的空 <p> 占位（只有折叠形态才需要）。"""
-    html = convert(CALLOUT, RenderOptions(assets=False))
+    html = convert(CALLOUT)
     content = html.split('class="callout-content">')[1]
     assert content.startswith("<p>正文内容")
 
 
 def test_callout_escapes_title():
     """标题来自用户输入，必须转义，不能击穿结构。"""
-    html = convert('> [!note] <b>标题</b> "x"\n> 正文\n', RenderOptions(assets=False))
+    html = convert('> [!note] <b>标题</b> "x"\n> 正文\n')
     assert "&lt;b&gt;标题&lt;/b&gt;" in html
     assert "<b>标题</b>" not in html
     assert "正文" in html
@@ -124,7 +127,7 @@ def test_callout_escapes_title():
 
 def test_malformed_type_degrades_to_blockquote():
     """类型名含非法字符（引号、尖括号）时不匹配 callout，安全退化成普通引用。"""
-    html = convert('> [!x"<script>] 标题\n> 正文\n', RenderOptions(assets=False))
+    html = convert('> [!x"<script>] 标题\n> 正文\n')
     assert 'class="callout"' not in html
     assert "<blockquote>" in html
 
@@ -139,7 +142,7 @@ def test_plain_quote_unaffected_by_callout_rule():
 
     from md2html.core import create_converter
     src = "> 普通 <b>引用</b>\n> [!note] 看着像但不是\n> **粗**\n"
-    with_callout = create_converter(RenderOptions(assets=False))(src)
+    with_callout = create_converter(RenderOptions())(src)
     without = mistune.create_markdown(
         escape=False, plugins=list(RenderOptions().plugins)
     )(src)
@@ -155,21 +158,6 @@ def test_callout_css_injected_by_default():
     assert "--callout-warning" in html
     assert ".md2html .callout" in html  # 作用域收在 .md2html 下，不污染宿主页面
     assert html.count('class="md2html"') == 1  # 正文必须裹一层作用域节点，否则变量全失效
-
-
-def test_callout_css_not_injected_when_disabled():
-    head = build_head(math=False, mermaid=False, callouts=False)
-    assert head == ""
-
-
-def test_no_assets_drops_everything():
-    html = convert("# hi", RenderOptions(assets=False))
-    # 断言所有已知 CDN 域名，而不是某一家——否则换 CDN 后这条会假通过
-    for host in ("cdn.jsdelivr.net", "unpkg.com", "esm.sh"):
-        assert host not in html
-    assert "<script" not in html
-    # callout 的样式表同样要跟着关掉，否则 --no-assets 并不可信
-    assert "<style" not in html
 
 
 def test_callout_css_scoped_does_not_leak():
@@ -203,13 +191,13 @@ def test_folded_callout_uses_details():
 
 def test_lazy_continuation_does_not_swallow_next_callout():
     """标题行后紧跟无 '>' 的续行时，不能吞掉后面的块。"""
-    html = convert("> [!note] 懒续行\n不是引用。\n\n> [!tip] 第二个\n> 正文\n", RenderOptions(assets=False))
+    html = convert("> [!note] 懒续行\n不是引用。\n\n> [!tip] 第二个\n> 正文\n")
     assert html.count('class="callout"') == 2
     assert "不是引用。" in html
 
 
 def test_two_callouts_in_a_row():
-    html = convert("> [!note] 一\n> a\n\n> [!tip] 二\n> b\n", RenderOptions(assets=False))
+    html = convert("> [!note] 一\n> a\n\n> [!tip] 二\n> b\n")
     assert html.count('class="callout"') == 2
     assert "<p>b</p>" in html
 
@@ -314,7 +302,7 @@ def test_katex_renders_in_real_dom(tmp_path):
     if not katex_js.exists():
         pytest.skip("需要本地 katex.min.js 才能做真实渲染验证")
 
-    tail = build_tail(math=True, mermaid=False)
+    tail = build_tail()
     boot = re.search(r"<script>(.*?)</script>", tail, re.S)
     if not boot:
         pytest.skip("没有找到引导脚本")
@@ -351,7 +339,7 @@ def test_katex_bootstrap_survives_missing_katex(tmp_path):
     if not katex_js.exists():
         pytest.skip("需要本地 katex.min.js")
 
-    tail = build_tail(math=True, mermaid=False)
+    tail = build_tail()
     boot = re.search(r"<script>(.*?)</script>", tail, re.S).group(1)
     runner = tmp_path / "run.js"
     runner.write_text(_KATEX_RUNTIME_JS, encoding="utf-8")

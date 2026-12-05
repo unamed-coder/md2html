@@ -1,6 +1,9 @@
 """Markdown -> HTML 转换核心。
 
 这一层只依赖 mistune，不认识 CLI，也不做 IO，方便单独测试。
+
+扩展一律常开：GFM 插件 + 三个自研扩展（Callout / Mermaid / KaTeX），
+前端资源也总是注入，所以 RenderOptions 里没有它们的开关。
 """
 
 from __future__ import annotations
@@ -39,21 +42,10 @@ class RenderOptions:
     escape: bool = False
     #: 单个换行是否直接变成 <br>
     hard_wrap: bool = False
-    #: 是否启用 GFM 风格的扩展语法（表格、任务列表、脚注、删除线）
-    gfm: bool = True
     #: 输出完整 HTML5 文档，而不只是片段
     full_document: bool = False
     title: str = "Converted Document"
 
-    #: Obsidian Callout（> [!note] 提示块）。改变 HTML 结构本身
-    callouts: bool = True
-    #: Mermaid 代码块 -> <pre class="mermaid">，由前端画图
-    mermaid: bool = True
-    #: KaTeX 公式：$...$ / $$...$$ 标记为 .math，由前端排版
-    math: bool = True
-    #: 是否在输出里注入 KaTeX/Mermaid 的 CDN 资源与引导脚本。
-    #: 默认注入，保证产物双击可看；嵌进自有页面时关掉
-    assets: bool = True
     #: 附加样式表：文件路径（内联进 <head>）或 URL（<link>），
     #: 也接受内置主题名（当前有 "obsidian"）。按给定顺序在内置样式之后注入。
     styles: tuple[str, ...] = ()
@@ -63,26 +55,21 @@ class RenderOptions:
 
     @property
     def plugins(self) -> tuple[str, ...]:
-        return DEFAULT_PLUGINS if self.gfm else ()
+        """GFM 风格的内置扩展，恒为全部启用。"""
+        return DEFAULT_PLUGINS
 
     @property
     def extensions(self) -> tuple[str, ...]:
-        """按开关收集自研扩展名。"""
-        names: list[str] = []
-        if self.callouts:
-            names.append("callouts")
-        if self.mermaid:
-            names.append("mermaid")
-        if self.math:
-            names.append("math")
-        return tuple(names)
+        """自研扩展名，恒为全部启用。"""
+        return tuple(EXTENSIONS)
 
 
 def create_converter(options: RenderOptions):
-    """按选项构造一个可复用的 mistune Markdown 实例。
+    """构造一个可复用的 mistune Markdown 实例。
 
     自研扩展以插件函数形式传入，内置 GFM 扩展以名字传入——mistune 的
-    create_markdown 两种都接受，混在一个列表里即可。
+    create_markdown 两种都接受，混在一个列表里即可。options 只影响
+    escape / hard_wrap，插件集合固定。
     """
     plugin_specs: list = list(options.plugins)
     plugin_specs.extend(EXTENSIONS[name] for name in options.extensions)
@@ -100,24 +87,17 @@ def convert(text: str, options: RenderOptions | None = None) -> str:
     body = converter(text)
     if opts.full_document:
         return wrap_document(body, opts.title, options=opts)
-    if opts.assets:
-        return _inject_fragment(body, opts)
-    return body
+    return _inject_fragment(body, opts)
 
 
 def _inject_fragment(body: str, options: RenderOptions) -> str:
-    """片段模式下附带前端资源。
+    """片段模式也附带前端资源，保持「存成 .html 双击即渲染」。
 
     没有 <html> 可挂，就把 style/link 放在片段最前、引导脚本放在最后。
-    浏览器对 body 外的 <link>/<style>/<script> 容错良好，而这样能保持
-    「单文件、双击即渲染」的可用性。不需要时 --no-assets 关掉。
+    浏览器对 body 外的 <link>/<style>/<script> 容错良好。
     """
-    head = build_head(
-        math=options.math, mermaid=options.mermaid, callouts=options.callouts
-    )
-    tail = build_tail(math=options.math, mermaid=options.mermaid)
-    if not head and not tail:
-        return body
+    head = build_head(styles=options.styles, sheets=options.sheets)
+    tail = build_tail()
     # CSS 全部规则收在 .md2html 下（见 assets.SCOPE_CLASS），片段没有外层节点
     # 可挂，就自己裹一层。少了它调色板变量全部失效，callout 会没有颜色。
     return f"{head}{_scope(body)}{tail}"
@@ -132,16 +112,13 @@ def wrap_document(body: str, title: str, options: RenderOptions | None = None) -
     opts = options
     head_extra = (
         build_head(
-            math=opts.math,
-            mermaid=opts.mermaid,
-            callouts=opts.callouts,
             styles=opts.styles if opts else (),
             sheets=opts.sheets if opts else (),
         )
         if opts
         else ""
     )
-    tail = build_tail(math=opts.math, mermaid=opts.mermaid) if opts else ""
+    tail = build_tail() if opts else ""
     return (
         "<!DOCTYPE html>\n"
         '<html lang="en">\n'

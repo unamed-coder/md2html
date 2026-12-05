@@ -4,9 +4,9 @@
 ``<pre class="mermaid">``），排版画图一律交给浏览器加载 CDN 脚本完成。
 所以这一层唯一职责是「往页面里加几行 link/script」，不下载也不内嵌库文件。
 
-片段模式默认也注入（用户已确认）：``md2html x.md > out.html`` 双击即能
-看到渲染结果。若把片段嵌进已有 KaTeX/Mermaid 的页面，用 --no-assets 关掉，
-避免重复加载与 CSP 冲突。
+片段模式同样注入：``md2html x.md > out.html`` 存下来双击即能看到渲染结果。
+若把片段嵌进已有 KaTeX/Mermaid 的宿主页面，会重复加载——这是有意取舍，
+换取「产物永远自成一体」。
 
 不加 SRI（integrity）：用户明确认为太冗余。代价是 CDN 若被投毒，
 浏览器不会拦下被篡改的脚本；这是有意的取舍，不是遗漏。
@@ -196,35 +196,22 @@ def _read_user_styles(styles: tuple[str, ...]) -> str:
 
 
 def build_head(
-    math: bool,
-    mermaid: bool,
-    callouts: bool = True,
     styles: tuple[str, ...] = (),
     sheets: tuple[str, ...] = (),
 ) -> str:
-    """拼出要插进 <head> 的资源标签；全关时返回空串。
+    """拼出要插进 <head> 的资源标签：Callout CSS + KaTeX，随后是用户样式。
 
-    ``callouts`` 只控制是否内联 Callout 的 CSS —— Callout 无需前端 JS，
-    折叠靠原生 <details>，所以 tail 里没有它的脚本。
+    Callout 无需前端 JS（折叠靠原生 <details>），所以 tail 里没有它的脚本。
 
     ``styles`` 是 ``--style`` 传进来的附加样式表，排在内置 Callout 样式
     **之后**，因此可以直接覆盖它的变量与规则。
     """
-    parts: list[str] = []
-    if callouts:
-        parts.append(callout_style())
-    if math:
-        parts.append(katex_head())
+    parts: list[str] = [callout_style(), katex_head()]
     parts.append(_read_user_styles(styles))
     parts.append(_read_sheets(sheets))
     return "".join(parts)
 
 
-def build_tail(math: bool, mermaid: bool) -> str:
-    """拼出要放在 </body> 前的引导脚本；两个都关时返回空串。"""
-    parts: list[str] = []
-    if math:
-        parts.append(katex_bootstrap())
-    if mermaid:
-        parts.append(mermaid_bootstrap())
-    return "".join(parts)
+def build_tail() -> str:
+    """拼出要放在 </body> 前的引导脚本：KaTeX 排版 + Mermaid 画图。"""
+    return katex_bootstrap() + mermaid_bootstrap()

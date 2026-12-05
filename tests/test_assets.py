@@ -17,14 +17,14 @@ from md2html.assets import (
 
 def test_head_has_no_sri_attributes():
     """去掉 SRI 后不应残留 integrity / crossorigin。"""
-    head = build_head(math=True, mermaid=False)
+    head = build_head()
     assert "integrity=" not in head
     assert "crossorigin" not in head
 
 
 def test_katex_assets_present_and_ordered():
     """样式表先于本体。顺序反了首屏会闪一下无样式公式。"""
-    head = build_head(math=True, mermaid=False)
+    head = build_head()
     assert head.index(KATEX_CSS) < head.index(KATEX_JS)
 
 
@@ -36,7 +36,7 @@ def test_katex_auto_render_not_loaded():
     全废且无任何报错。前端改用 katex.render() 逐节点渲染后，
     这个扩展既无用又有误导性，必须从产物里彻底消失。
     """
-    head = build_head(math=True, mermaid=False)
+    head = build_head()
     assert "auto-render" not in head
 
 
@@ -48,7 +48,7 @@ def test_katex_assets_same_version():
 
 def test_katex_bootstrap_is_valid_js_shape():
     """引导脚本必须是用 katex.render 逐节点渲染的形态。"""
-    tail = build_tail(math=True, mermaid=False)
+    tail = build_tail()
     assert "querySelectorAll('.math')" in tail
     assert "katex.render(" in tail
     # 回归：定界符方案已废弃，产物里不该再有扫描用的定界符表
@@ -60,6 +60,6 @@ def test_katex_bootstrap_is_valid_js_shape():
 def test_mermaid_esm_is_module_url():
     assert MERMAID_ESM.endswith(".mjs")
     assert MERMAID_ESM.startswith("https://")
-    tail = build_tail(math=False, mermaid=True)
+    tail = build_tail()
     assert 'type="module"' in tail
     assert MERMAID_ESM in tail

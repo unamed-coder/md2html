@@ -1,4 +1,9 @@
-"""命令行入口：md2html convert。"""
+"""命令行入口：md2html convert。
+
+设计取舍：GFM 与三个自研扩展（Obsidian Callout / Mermaid / KaTeX）
+一律常开，不再提供关闭开关；前端资源也总是注入，保证产物双击即渲染。
+因此这里只剩「真正影响输出」的选项。
+"""
 
 from __future__ import annotations
 
@@ -47,10 +52,6 @@ FullOpt = Annotated[
     bool,
     typer.Option("--full/--fragment", help="输出完整 HTML5 页面，还是只输出片段（默认片段）。"),
 ]
-NoGfmOpt = Annotated[
-    bool,
-    typer.Option("--no-gfm", help="关闭表格/任务列表/脚注/删除线等 GFM 扩展语法。"),
-]
 EscapeOpt = Annotated[
     bool,
     typer.Option("--escape-html/--keep-html", help="转义输入中的原始 HTML（默认原样保留）。"),
@@ -62,26 +63,6 @@ HardWrapOpt = Annotated[
 TitleOpt = Annotated[
     str,
     typer.Option("--title", help="--full 模式下使用的 <title>。"),
-]
-CalloutsOpt = Annotated[
-    bool,
-    typer.Option("--callouts/--no-callouts", help="识别 Obsidian Callout（> [!note] 提示块），默认开。"),
-]
-MermaidOpt = Annotated[
-    bool,
-    typer.Option("--mermaid/--no-mermaid", help="把 ```mermaid 代码块交给前端 mermaid.js 画图，默认开。"),
-]
-MathOpt = Annotated[
-    bool,
-    typer.Option("--math/--no-math", help="把 $...$ / $$...$$ 交给前端 KaTeX 排版，默认开。"),
-]
-AssetsOpt = Annotated[
-    bool,
-    typer.Option(
-        "--assets/--no-assets",
-        help="注入 KaTeX/Mermaid 的 CDN 资源与引导脚本，默认开。"
-        "把片段嵌进自有页面时关掉，避免重复加载。",
-    ),
 ]
 SheetsOpt = Annotated[
     list[Path] | None,
@@ -110,29 +91,23 @@ def convert_cmd(
     input: InputArg,
     output: OutputOpt = None,
     full: FullOpt = False,
-    no_gfm: NoGfmOpt = False,
     escape_html: EscapeOpt = False,
     hard_wrap: HardWrapOpt = False,
     title: TitleOpt = "Converted Document",
-    callouts: CalloutsOpt = True,
-    mermaid: MermaidOpt = True,
-    math: MathOpt = True,
-    assets: AssetsOpt = True,
     style: StyleOpt = None,
     style_sheets: SheetsOpt = None,
 ) -> None:
-    """把 Markdown 文件（或 stdin）转成 HTML。"""
+    """把 Markdown 文件（或 stdin）转成 HTML。
+
+    始终启用：GFM（表格/任务列表/脚注/删除线）、Obsidian Callout、
+    Mermaid 代码块、KaTeX 公式，并注入对应的前端资源。
+    """
     text = _read_input(input)
     options = RenderOptions(
         escape=escape_html,
         hard_wrap=hard_wrap,
-        gfm=not no_gfm,
         full_document=full,
         title=title,
-        callouts=callouts,
-        mermaid=mermaid,
-        math=math,
-        assets=assets,
         styles=style or [],
         sheets=tuple(str(p) for p in (style_sheets or [])),
     )
@@ -148,7 +123,7 @@ def convert_cmd(
 
 @app.command("plugins")
 def plugins_cmd() -> None:
-    """列出可用的扩展语法：内置 GFM 插件与本工具自研扩展。"""
+    """列出启用的扩展语法：内置 GFM 插件与本工具自研扩展。"""
     typer.echo("[builtin]")
     for name in DEFAULT_PLUGINS:
         typer.echo(f"  {name}")

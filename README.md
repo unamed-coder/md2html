@@ -22,8 +22,9 @@ cat examples/sample.md | uv run md2html convert - -o out.html
 # 输出完整 HTML5 页面
 uv run md2html convert examples/sample.md --full --title "我的文档"
 
-# 关闭 GFM 扩展（表格 / 任务列表 / 脚注 / 删除线）
-uv run md2html convert examples/sample.md --no-gfm
+# 套用外部样式表（可重复传，按序内联进 <head>）
+uv run md2html convert examples/sample.md --full \
+  --style-sheets obsidian-theme.css -o out.html
 
 # 查看当前启用的扩展语法
 uv run md2html plugins
@@ -35,12 +36,27 @@ uv run md2html plugins
 | --- | --- |
 | `-o, --output <file>` | 输出到文件，省略则写 stdout |
 | `--full / --fragment` | 完整 HTML5 页面 / 仅片段（默认片段） |
-| `--no-gfm` | 关闭表格、任务列表、脚注、删除线 |
 | `--escape-html / --keep-html` | 转义输入里的原始 HTML（默认原样保留） |
 | `--hard-wrap` | 单个换行渲染成 `<br>` |
 | `--title <text>` | `--full` 模式下的 `<title>` |
+| `--style <path\|url>` | 附加样式表，可重复；接受路径、URL 或内置主题名 `obsidian` |
+| `--style-sheets <file>` | 外部样式表文件，可重复；内容内联进 `<head>`，排在内置样式之后 |
 
 输入位置参数传 `-` 即从标准输入读取。
+
+### 始终启用的扩展
+
+以下能力**没有开关**，每次渲染都生效：
+
+| 扩展 | 行为 |
+| --- | --- |
+| GFM | 表格、任务列表、脚注、删除线 |
+| Obsidian Callout | `> [!note]` 提示块，渲染成 Obsidian 同构的 `.callout`，附带配套 CSS |
+| Mermaid | ` ```mermaid ` 代码块转成 `<pre class="mermaid">`，由前端 mermaid.js 画图 |
+| KaTeX | `$...$` / `$$...$$` 标记为 `.math`，由前端 katex.js 逐节点排版 |
+
+产物**总是注入** KaTeX / Mermaid 的 CDN 资源与引导脚本，保证「存成 `.html` 双击即渲染」。
+代价是：把片段嵌进已有 KaTeX/Mermaid 的宿主页面时会重复加载——这是有意取舍。
 
 ## 项目结构
 
