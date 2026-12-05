@@ -1,8 +1,14 @@
 """Mermaid 流程图插件。
 
-把 ```mermaid 围栏代码块改写成 <pre class="mermaid">，交由前端
+把 ```mermaid 围栏代码块改写成 <div class="mermaid">，交由前端
 mermaid.js 在浏览器里渲染成图。服务端不做渲染——那需要 Node 或无头
 浏览器，超出这个 CLI 的定位。
+
+宿主为什么是 <div> 而不是 <pre>：mermaid.js 只把 <svg> 追加进宿主元素、
+打上 data-processed，并不清理宿主标签。用 <pre> 时它的 white-space:pre
+与 monospace 会一直作用在图上，用户样式表里的 pre{background/border/
+padding} 更会凭空给图套一个代码框。这也与 mermaid 官方推荐的
+<div class="mermaid"> 写法一致。
 
 为什么要在 fenced_code 之前抢注册：mistune 内置的 fenced_code 规则会
 把所有围栏块都吃成 <pre><code class="language-*">。本插件用
@@ -70,9 +76,9 @@ def render_mermaid(renderer: "BaseRenderer", text: str, code: str = "") -> str:
     # 用 mistune.escape 而非 renderer.escape —— 后者不存在。
     body = code or text
     return (
-        '<pre class="mermaid" data-md2html-mermaid="1">'
+        '<div class="mermaid" data-md2html-mermaid="1">'
         f"{escape(body, quote=False)}"
-        "</pre>"
+        "</div>"
     )
 
 

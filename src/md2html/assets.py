@@ -1,7 +1,7 @@
 """前端资源注入：KaTeX 与 Mermaid 的 CDN 引用。
 
 设计决定：服务端只输出带标记的 HTML（``<span class="math">``、
-``<pre class="mermaid">``），排版画图一律交给浏览器加载 CDN 脚本完成。
+``<div class="mermaid">``），排版画图一律交给浏览器加载 CDN 脚本完成。
 所以这一层唯一职责是「往页面里加几行 link/script」，不下载也不内嵌库文件。
 
 片段模式同样注入：``md2html x.md > out.html`` 存下来双击即能看到渲染结果。
@@ -88,12 +88,13 @@ def katex_bootstrap() -> str:
 
 
 def mermaid_bootstrap() -> str:
-    """Mermaid 的 ESM 引导：只渲染本工具产出的 <pre class="mermaid">。"""
+    """Mermaid 的 ESM 引导：只渲染本工具产出的 <div class="mermaid">。"""
     return (
         '<script type="module">\n'
         f"import mermaid from '{MERMAID_ESM}';\n"
         "mermaid.initialize({startOnLoad:false});\n"
-        "try{await mermaid.run({querySelector:'pre.mermaid[data-md2html-mermaid]'});}catch(e){}\n"
+        "try{await mermaid.run({querySelector:'div.mermaid[data-md2html-mermaid]'});}"
+        "catch(e){console.warn('[md2html] Mermaid 渲染失败，图源保持原文:',e&&e.message);}\n"
         "</script>\n"
     )
 
@@ -204,18 +205,41 @@ def _read_user_styles(styles: tuple[str, ...]) -> str:
     return "\n".join(parts)
 
 
+MERMAID_CSS = """
+/* Mermaid 图的宿主样式。
+   宿主是 <div class="mermaid">（不是 <pre>），所以不必剥离 pre 的
+   white-space/monospace。这里只保证一件事：JS 没跑成（断网、CDN 被拦）
+   时，宿主里剩下的图源仍按代码排版可读。渲染完成后该规则立即失效，
+   不会作用于 svg。 */
+.md2html div.mermaid:not([data-processed]) {
+	white-space: pre;
+	font-family: var(--md2html-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+	font-size: 0.9em;
+}
+
+.md2html div.mermaid[data-processed] {
+	text-align: center;
+}
+"""
+
+
+def mermaid_style() -> str:
+    """Mermaid 的宿主样式。与 Callout CSS 一样内联进 <head>，不依赖主题。"""
+    return f"<style>\n{MERMAID_CSS.strip()}\n</style>\n"
+
+
 def build_head(
     styles: tuple[str, ...] = (),
     sheets: tuple[str, ...] = (),
 ) -> str:
-    """拼出要插进 <head> 的资源标签：Callout CSS + KaTeX，随后是用户样式。
+    """拼出要插进 <head> 的资源标签：Callout CSS + Mermaid CSS + KaTeX，随后是用户样式。
 
     Callout 无需前端 JS（折叠靠原生 <details>），所以 tail 里没有它的脚本。
 
-    ``styles`` 是 ``--style`` 传进来的附加样式表，排在内置 Callout 样式
+    ``styles`` 是 ``--style`` 传进来的附加样式表，排在内置样式
     **之后**，因此可以直接覆盖它的变量与规则。
     """
-    parts: list[str] = [callout_style(), katex_head()]
+    parts: list[str] = [callout_style(), mermaid_style(), katex_head()]
     parts.append(_read_user_styles(styles))
     parts.append(_read_sheets(sheets))
     return "".join(parts)
