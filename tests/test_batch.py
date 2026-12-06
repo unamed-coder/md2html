@@ -208,6 +208,89 @@ def test_make_progress_non_tty_is_log(monkeypatch):
     p.close()  # 不抛、且卸掉 handler
 
 
+def test_rich_progress_actually_renders(monkeypatch):
+    """回归：RichProgress 必须真的渲染出进度。
+
+    曾经漏掉 start() —— rich 未 start 时 advance() 只改内部计数、不渲染，
+    表现是"进度条完全不出现且无任何报错"。只断言 isinstance 抓不到，
+    所以这里捕获真实 Console 的写入内容来断言。
+    """
+    import io
+
+    from rich.console import Console as RealConsole
+
+    from md2html.progress import RichProgress
+
+    monkeypatch.setattr("md2html.progress.sys.stderr.isatty", lambda: True)
+    buf = io.StringIO()
+    holder: dict[str, RealConsole] = {}
+
+    def _make_console(*a, **kw):
+        kw["file"] = buf
+        c = RealConsole(*a, **kw)
+        holder["c"] = c
+        return c
+
+    monkeypatch.setattr("md2html.progress.Console", _make_console)
+    p = RichProgress()
+    assert p.colored is True
+    assert p._inner.live.is_started is False, "add_task 之前不应启动"
+    t = p.add_task("转换", total=3)
+    assert p._inner.live.is_started, "Progress 未 start()，进度条不会渲染"
+    for _ in range(3):
+        p.update(t, description="转换 a.md")
+        p.advance(t)
+    p.close()
+    assert not p._inner.live.is_started, "close() 后应已停止"
+    text = buf.getvalue()
+    assert "转换" in text
+    assert "3/3" in text, f"未见 3/3 计数：{text!r}"
+    assert "\x1b[" in text, f"未见 ANSI 序列（进度条未渲染）：{text!r}"
+
+
+def test_rich_progress_close_is_idempotent(monkeypatch):
+    """close() 调两次不能抛（异常路径上可能重复 close）。"""
+    import io
+
+    from md2html.progress import RichProgress
+
+    monkeypatch.setattr("md2html.progress.Console", lambda *a, **kw: __import__("rich").console.Console(*a, file=io.StringIO(), **{k: v for k, v in kw.items() if k != "stderr"}))
+    p = RichProgress()
+    p.add_task("转换", total=1)
+    p.close()
+    p.close()  # 不抛即通过
+
+
+def test_make_progress_color_choice(monkeypatch, tmp_path):
+    """颜色选择：NO_COLOR 最高优先降级；rich 判不出颜色时补 standard。"""
+    import io
+
+    from rich.console import Console as RealConsole
+
+    import md2html.progress as P
+
+    monkeypatch.setattr(P.sys.stderr, "isatty", lambda: True)
+    seen: list[RealConsole | None] = []
+
+    def _make(*a, **kw):
+        kw.pop("stderr", None)
+        c = RealConsole(*a, file=io.StringIO(), **kw)
+        seen.append(c)
+        return c
+
+    monkeypatch.setattr(P, "Console", _make)
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert isinstance(P.make_progress(enabled=True), P.LogProgress)
+    assert seen and seen[-1].color_system is None, "NO_COLOR 下不应开启颜色"
+
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    res = P.make_progress(enabled=True)
+    assert isinstance(res, P.RichProgress)
+    assert seen[-1].color_system is not None, "TERM=dumb 且无 NO_COLOR 时应补颜色"
+    res.close()
+
+
 def test_log_progress_survives_warning_level(capsys, monkeypatch):
     """降级进度行必须可见：控制台默认 WARNING 也不许把它静音。"""
     monkeypatch.setattr("md2html.progress.sys.stderr.isatty", lambda: False)

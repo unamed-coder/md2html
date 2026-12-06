@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from typing import Protocol
 
@@ -127,19 +128,53 @@ class RichProgress:
     """
 
     def __init__(self) -> None:
-        # 显式指定 Console(stderr=True)：rich 默认 Console 流向 stdout，若不
-        # 指定，进度条会混进 HTML 产物。这是"日志/进度一律 stderr"的落点。
+        # Console(stderr=True)：rich 默认流向 stdout，不指定会让进度条混进
+        # HTML 产物。这是"日志/进度一律 stderr"的落点。
+        #
+        # force_terminal + color_system 是必需的，不能省：
+        #   外层 make_progress 已用 isatty() 判定过"这是终端"，但 rich 会
+        #   自己再探一次（看 TERM/COLORTERM/isatty）。在 TERM=dumb（AI 沙盒、
+        #   IDE 内置终端、部分 CI/容器）或 TERM 未设的环境里，rich 判定为
+        #   "非终端" → color_system=None → BarColumn/SpinnerColumn 全部渲染
+        #   成空串，只剩裸文字计数，看起来就是"进度条没了"。
+        #   既然外层已经确认过是 TTY，就把结论直接告诉 rich，不让它再猜。
+        # color_system 不写死 "standard"：显式指定会覆盖 rich 对 NO_COLOR
+        # 环境变量的尊重（用户明确要求无颜色时必须听话）。只在 rich 自己
+        # 判不出来（TERM=dumb / 未设）时才补成 standard。
+        if os.environ.get("NO_COLOR"):
+            # 用户明确要求无颜色，最高优先级，直接关闭（沿用 rich 的规范）
+            color: str | None = None
+        else:
+            probe = Console(stderr=True, force_terminal=True)
+            # rich 判不出颜色（TERM=dumb / 未设）时补 standard，否则沿用其结论
+            color = "standard" if probe.color_system is None else probe.color_system
+        console = Console(stderr=True, force_terminal=True, color_system=color)
+        # color_system 仍可能是 None（环境变量 NO_COLOR 被显式设置时 rich
+        # 会强制关闭颜色，这是用户意愿，应当尊重）。此时条形图只会画成空白，
+        # 不如直接用 LogProgress 的逐行计数，信息量更高。
+        self._colored = console.color_system is not None
         self._inner = Progress(
             SpinnerColumn(),
             TextColumn("[progress.description]{task.description}"),
             BarColumn(),
             MofNCompleteColumn(),
             TimeElapsedColumn(),
-            console=Console(stderr=True),
+            console=console,
             transient=False,
         )
 
+    @property
+    def colored(self) -> bool:
+        """Console 是否具备颜色/条形图能力。False 时条形图渲染为空白。"""
+        return self._colored
+
     def add_task(self, description: str, total: int | None = None) -> TaskID:  # noqa: D102
+        # start() 不能漏：rich 的 Progress 在未 start 时，advance() 只改内部
+        # 计数、不触发任何渲染，表现就是"进度条完全不出现"且没有任何报错。
+        # 放在 add_task 里而不是 __init__，是为了让"建了但没任务"的对象
+        # （例如空目录提前返回）不会留下一个空转的刷新线程。
+        if not self._inner.live.is_started:
+            self._inner.start()
         return self._inner.add_task(description, total=total)
 
     def update(self, task: TaskID, **kwargs) -> None:  # noqa: D102
@@ -149,7 +184,9 @@ class RichProgress:
         self._inner.advance(task, step)
 
     def close(self) -> None:  # noqa: D102
-        self._inner.stop()
+        # 幂等：make_progress 的调用方可能在异常路径上重复 close。
+        if self._inner.live.is_started:
+            self._inner.stop()
 
 
 def make_progress(enabled: bool) -> ProgressLike:
@@ -162,4 +199,8 @@ def make_progress(enabled: bool) -> ProgressLike:
         return NullProgress()
     if not sys.stderr.isatty():
         return LogProgress()
-    return RichProgress()
+    rich_progress = RichProgress()
+    # 用户显式要求无颜色（NO_COLOR）时，条形图渲染为空白，逐行计数更好用。
+    if not rich_progress.colored:
+        return LogProgress()
+    return rich_progress
