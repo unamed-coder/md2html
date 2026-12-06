@@ -26,6 +26,15 @@ uv run md2html convert examples/sample.md --full --title "我的文档"
 uv run md2html convert examples/sample.md --full \
   --style-sheets obsidian-theme.css -o out.html
 
+# 目录 -> 输出目录（非递归转顶层 .md，同名 .html，带进度条）
+uv run md2html convert docs/ -o site/
+
+# -o 省略则写回输入目录本身
+uv run md2html convert docs/
+
+# 目录模式同样支持 --full / --style / --no-progress
+uv run md2html convert docs/ -o site/ --full --no-progress
+
 # 查看当前启用的扩展语法
 uv run md2html plugins
 ```
@@ -65,14 +74,28 @@ src/md2html/
 ├── __init__.py     # 包入口，导出 convert / app
 ├── _version.py     # 版本号（独立模块，避免与 cli 循环导入）
 ├── cli.py          # typer 命令定义，只负责 IO 与参数解析
+├── batch.py        # 目录批量转换：遍历、命名、失败隔离、原子写出（由 convert 分流调用）
+├── progress.py     # 进度条（stderr）；非终端自动降级为逐行日志
 └── core.py         # mistune 封装，纯函数，不认识 CLI
 tests/
 ├── test_core.py    # 转换逻辑单元测试
-└── test_cli.py     # CLI 冒烟测试（CliRunner）
+├── test_cli.py     # CLI 冒烟测试（CliRunner）
+└── test_batch.py   # 目录转换：命名、非递归、失败隔离、退出码
 examples/sample.md  # 演示用样例
 ```
 
 分层原则：`core` 不依赖 `cli`，所以换界面（比如以后加 HTTP 服务）不用动转换逻辑。
+`batch` 同样只依赖 `core`，目录模式与单文件模式共用同一套渲染。
+同一种子命令、同一组选项，`convert` 按输入路径的类型自动分流，没有单独的目录子命令：
+
+| 输入 | 模式 | `-o` 的含义 | 省略 `-o` 时 |
+|---|---|---|---|
+| `.md` 文件 | 单文件 | 输出文件 | 产物写到标准输出 |
+| 目录 | 批量 | 输出目录 | 写回输入目录 |
+| `-` | 标准输入 | 输出文件 | 产物写到标准输出 |
+
+目录模式行为约定：只处理顶层 `*.md` / `*.markdown`；子目录与其他文件跳过并汇总；
+单个文件失败不影响同批，且失败文件不留 `.html`；全部成功退出 0，有失败退出 1，参数错误退出 2。
 
 ## 测试
 

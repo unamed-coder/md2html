@@ -56,6 +56,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "mistune" },
+    { name = "rich" },
     { name = "typer" },
 ]
 
@@ -67,6 +68,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "mistune", specifier = ">=3.4.0" },
+    { name = "rich", specifier = ">=13.8.0" },
     { name = "typer", specifier = ">=0.29.3" },
 ]
 

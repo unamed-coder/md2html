@@ -107,10 +107,25 @@ def test_missing_input_exits_with_code_2():
     assert "找不到输入文件" in res.output
 
 
-def test_directory_input_is_rejected(tmp_path: Path):
-    res = runner.invoke(app, ["convert", str(tmp_path)])
-    assert res.exit_code == 2
-    assert "不是普通文件" in res.output
+def test_empty_directory_input_exits_zero_without_output(tmp_path: Path):
+    """空目录不再被拒绝：目录模式正常走一遍，什么都不产出，退出 0。"""
+    out = tmp_path / "out"
+    res = runner.invoke(app, ["convert", str(tmp_path), "-o", str(out), "--no-progress"])
+    assert res.exit_code == 0, res.output
+    assert "nothing to convert" in res.output
+    assert not out.exists()
+
+
+def test_directory_input_is_dispatched_to_batch_mode(tmp_path: Path):
+    """目录输入不再被拒绝：convert 自动分流到目录模式，-o 视作输出目录。"""
+    src = tmp_path / "docs"
+    src.mkdir()
+    (src / "a.md").write_text("# A\n", encoding="utf-8")
+    out = tmp_path / "outdir"
+    res = runner.invoke(app, ["convert", str(src), "-o", str(out), "--no-progress"])
+    assert res.exit_code == 0, res.output
+    assert (out / "a.html").exists()
+    assert "Traceback" not in res.output
 
 
 def test_escape_html_flag():

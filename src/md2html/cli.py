@@ -14,8 +14,10 @@ from typing import Annotated
 import typer
 
 from ._version import __version__
+from .batch import convert_directory
 from .core import DEFAULT_PLUGINS, EXTENSIONS, RenderOptions, convert
 from .logging import get_logger, reset_cli_logging, setup_cli_logging
+from .progress import make_progress
 
 app = typer.Typer(
     name="md2html",
@@ -153,11 +155,19 @@ def main(
 
 InputArg = Annotated[
     str,
-    typer.Argument(help="输入文件路径；传 - 表示从标准输入读取。"),
+    typer.Argument(
+        help="输入路径：文件转单个 .md，目录转其中顶层的全部 .md；传 - 表示从标准输入读取。",
+        exists=True,
+    ),
 ]
 OutputOpt = Annotated[
     Path | None,
-    typer.Option("--output", "-o", help="输出文件路径；省略则写到标准输出。", dir_okay=False),
+    typer.Option(
+        "--output",
+        "-o",
+        help="输出路径：输入是文件时为输出文件（省略则写到标准输出），"
+        "输入是目录时为输出目录（省略则写回输入目录）。",
+    ),
 ]
 FullOpt = Annotated[
     bool,
@@ -197,6 +207,22 @@ StyleOpt = Annotated[
 ]
 
 
+NoProgressOpt = Annotated[
+    bool,
+    typer.Option(
+        "--no-progress",
+        help="不显示进度条，只输出结果汇总（适合 CI 日志）。--quiet 下自动生效。",
+    ),
+]
+
+
+_DIR_INPUT_DOC = """
+    输入可以是一个 .md 文件、一个目录，或 - （从标准输入读）。
+
+    传目录时进入目录模式：非递归处理其中的 .md / .markdown，转成同名 .html
+    放进输出目录，并带进度条；此时 -o 指的是输出目录，省略则写回输入目录。
+"""
+
 @app.command("convert")
 def convert_cmd(
     ctx: typer.Context,
@@ -208,12 +234,28 @@ def convert_cmd(
     title: TitleOpt = "Converted Document",
     style: StyleOpt = None,
     style_sheets: SheetsOpt = None,
+    no_progress: NoProgressOpt = False,
 ) -> None:
-    """把 Markdown 文件（或 stdin）转成 HTML。
-
+    """把 Markdown 转成 HTML；输入是目录时批量转换其中的 .md 文件。
+""" + _DIR_INPUT_DOC + """
     始终启用：GFM（表格/任务列表/脚注/删除线）、Obsidian Callout、
     Mermaid 代码块、KaTeX 公式，并注入对应的前端资源。
     """
+    if input != "-" and Path(input).is_dir():
+        _convert_dir(
+            ctx,
+            Path(input),
+            output,
+            full,
+            escape_html,
+            hard_wrap,
+            title,
+            style,
+            style_sheets,
+            no_progress,
+        )
+        return
+
     log.debug("convert 开始: input=%s output=%s full=%s", input, output, full)
     text = _read_input(input)
     log.debug("输入读取完成: %d 字符", len(text))
@@ -248,6 +290,61 @@ def convert_cmd(
     _note_log_path(ctx)
 
 
+def _convert_dir(
+    ctx: typer.Context,
+    input_dir: Path,
+    output_dir: Path | None,
+    full: bool,
+    escape_html: bool,
+    hard_wrap: bool,
+    title: str,
+    style: list[str] | None,
+    style_sheets: list[Path] | None,
+    no_progress: bool,
+) -> None:
+    """目录分支：非递归转顶层 .md 为同名 .html。
+
+    由 convert 在输入路径是目录时分流过来，不单独注册成命令。
+    只处理顶层文件：子目录与其他后缀一律跳过并汇总。单个文件失败不影响
+    同批其他文件，失败的文件不会在输出目录留下产物。
+    """
+    # -o 省略时写回输入目录本身。
+    target_dir = output_dir if output_dir is not None else input_dir
+    log.debug(
+        "目录模式: input_dir=%s output_dir=%s full=%s", input_dir, target_dir, full
+    )
+    options = RenderOptions(
+        escape=escape_html,
+        hard_wrap=hard_wrap,
+        full_document=full,
+        title=title,
+        styles=style or [],
+        sheets=tuple(str(p) for p in (style_sheets or [])),
+    )
+
+    # --quiet 时顺带关掉进度条：用户明确要求安静，画条与之矛盾。
+    quiet = bool(ctx.obj and ctx.obj.get("quiet"))
+    progress = make_progress(enabled=not (no_progress or quiet))
+
+    try:
+        outcome = convert_directory(
+            input_dir, target_dir, options, progress=progress
+        )
+    except ValueError as exc:
+        log.error("目录参数无效: %s", exc)
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from None
+
+    progress.close()
+    _report(outcome, target_dir)
+    _note_log_path(ctx)
+
+    # 与单文件模式对齐：有文件转换失败则退出 1（参数错误才是 2）。
+    # 早先版本漏了这一步，坏文件只报错却仍以 0 退出，CI 无法感知失败。
+    if outcome.failed_count:
+        raise typer.Exit(code=1)
+
+
 def _note_log_path(ctx: typer.Context) -> None:
     """跑完在控制台末尾吱一声，告诉用户日志落在哪。
 
@@ -262,6 +359,34 @@ def _note_log_path(ctx: typer.Context) -> None:
     if ctx.obj.get("quiet"):
         return
     typer.echo(f"log: {path}", err=True)
+
+
+def _report(outcome, output_dir: Path) -> None:
+    """把一批结果汇总到控制台。措辞随跳过项变化，不说没发生的跳过。"""
+    ok = len(outcome.succeeded)
+    bad = outcome.failed_count
+    if ok == 0 and bad == 0:
+        typer.echo(f"nothing to convert: 目录里没有 .md 文件（输出目录 {output_dir} 未改动）")
+        return
+
+    typer.echo(f"written: {ok} 个文件 -> {output_dir}")
+    for src, reason in outcome.failed:
+        typer.echo(f"  failed: {src.name} —— {reason}", err=True)
+
+    notes: list[str] = []
+    if outcome.skipped_dirs:
+        notes.append(f"{outcome.skipped_dirs} 个子目录（非递归）")
+    if outcome.skipped_files:
+        notes.append(f"{outcome.skipped_files} 个非 .md 文件")
+    if notes:
+        typer.echo("skipped: " + "、".join(notes))
+
+    if bad:
+        typer.echo(f"done: 成功 {ok}，失败 {bad}（失败文件未产出 .html）", err=True)
+        log.warning("批次结束：成功 %d，失败 %d", ok, bad)
+    else:
+        typer.echo(f"done: 全部 {ok} 个文件转换成功")
+        log.info("批次结束：全部成功 %d 个", ok)
 
 
 @app.command("plugins")
@@ -292,8 +417,11 @@ def _read_input(source: str) -> str:
         log.error("输入不是普通文件: %s", path)
         typer.echo(f"error: {path} 不是普通文件", err=True)
         raise typer.Exit(code=2)
-    return path.read_text(encoding="utf-8")
-
-
-if __name__ == "__main__":  # pragma: no cover
-    app()
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        # 与"文件不存在"同一处理规格：日志层记一行，控制台一句干净报错，
+        # 退出码 2。不抛 traceback——非 UTF-8 是数据问题，不是程序缺陷。
+        log.error("输入不是合法 UTF-8: %s（%s）", path, exc)
+        typer.echo(f"error: {path} 不是合法 UTF-8 文本（{exc.reason}）", err=True)
+        raise typer.Exit(code=2) from None
